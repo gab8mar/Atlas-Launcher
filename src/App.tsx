@@ -122,6 +122,7 @@ const PLATFORM_COLORS: Record<string, string> = {
   steam: '#0a98fc',
   epic: '#8b5cf6',
   gog: '#ff4500',
+  riot: '#d13639',
   emulator: '#00ff88',
   custom: '#ffcc00',
 };
@@ -130,9 +131,33 @@ const PLATFORM_LABELS: Record<string, string> = {
   steam: 'STEAM',
   epic: 'EPIC',
   gog: 'GOG',
+  riot: 'RIOT GAMES',
   emulator: 'EMULADOR',
   custom: 'PC',
 };
+
+const CONSOLE_COLORS: Record<string, string> = {
+  PS2: '#3b82f6',
+  PSP: '#38bdf8',
+  'Nintendo DS': '#f472b6',
+  'Nintendo 3DS': '#fb7185',
+  'GameCube / Wii': '#a855f7',
+  PS3: '#6366f1',
+  'Nintendo Switch': '#ef4444',
+  'Game Boy Advance': '#8b5cf6',
+};
+
+function matchesPlatformFilter(game: Game, activePlatform: string | null): boolean {
+  if (!activePlatform) return true;
+  if (activePlatform.startsWith('console:')) {
+    const consoleName = activePlatform.slice('console:'.length);
+    return (
+      (game.is_emulated || game.platform === 'emulator') &&
+      (game.console || 'Emulador') === consoleName
+    );
+  }
+  return game.platform === activePlatform;
+}
 
 /* --------------------------- Utilidades -------------------------- */
 
@@ -153,7 +178,7 @@ function coverSource(path: string | null): string | null {
 function groupBySaga(games: Game[]): SagaGroup[] {
   const map = new Map<string, Game[]>();
   for (const game of games) {
-    const saga = game.saga || 'Sin saga';
+    const saga = game.saga || 'Otros';
     if (!map.has(saga)) {
       map.set(saga, []);
     }
@@ -173,8 +198,8 @@ function groupBySaga(games: Game[]): SagaGroup[] {
   return Array.from(map.entries())
     .map(([name, list]) => ({ name, games: list }))
     .sort((a, b) => {
-      if (a.name === 'Sin saga') return 1;
-      if (b.name === 'Sin saga') return -1;
+      if (a.name === 'Otros') return 1;
+      if (b.name === 'Otros') return -1;
       return a.name.localeCompare(b.name);
     });
 }
@@ -420,7 +445,7 @@ function EditGameModal({
                 type="text"
                 value={saga}
                 onChange={(e) => setSaga(e.target.value)}
-                placeholder="Sin saga"
+                placeholder="Otros"
                 className="atlas-input mt-1 w-full text-sm"
               />
             </div>
@@ -1403,17 +1428,36 @@ export function App() {
   const sagas = useMemo(() => groupBySaga(games), [games]);
 
   const platforms = useMemo(() => {
-    const map = new Map<string, number>();
+    const map = new Map<string, { name: string; color: string; count: number }>();
     for (const game of games) {
-      map.set(game.platform, (map.get(game.platform) || 0) + 1);
+      if (game.is_emulated || game.platform === 'emulator') {
+        const consoleName = game.console || 'Emulador';
+        const key = `console:${consoleName}`;
+        const existing = map.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          map.set(key, {
+            name: consoleName.toUpperCase(),
+            color: CONSOLE_COLORS[consoleName] || '#00ff88',
+            count: 1,
+          });
+        }
+      } else {
+        const existing = map.get(game.platform);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          map.set(game.platform, {
+            name: PLATFORM_LABELS[game.platform] || game.platform.toUpperCase(),
+            color: PLATFORM_COLORS[game.platform] || '#ffffff',
+            count: 1,
+          });
+        }
+      }
     }
     return Array.from(map.entries())
-      .map(([id, count]) => ({
-        id,
-        name: PLATFORM_LABELS[id] || id.toUpperCase(),
-        color: PLATFORM_COLORS[id] || '#ffffff',
-        count,
-      }))
+      .map(([id, info]) => ({ id, ...info }))
       .sort((a, b) => b.count - a.count);
   }, [games]);
 
@@ -1424,8 +1468,8 @@ export function App() {
         !query ||
         game.name.toLowerCase().includes(query) ||
         (game.saga || '').toLowerCase().includes(query);
-      const matchesPlatform = !activePlatform || game.platform === activePlatform;
-      const matchesSaga = !activeSaga || (game.saga || 'Sin saga') === activeSaga;
+      const matchesPlatform = matchesPlatformFilter(game, activePlatform);
+      const matchesSaga = !activeSaga || (game.saga || 'Otros') === activeSaga;
       return matchesQuery && matchesPlatform && matchesSaga;
     });
   }, [games, search, activePlatform, activeSaga]);
@@ -1436,7 +1480,7 @@ export function App() {
       .map((saga) => ({
         ...saga,
         games: saga.games.filter((game) => {
-          const matchesPlatform = !activePlatform || game.platform === activePlatform;
+          const matchesPlatform = matchesPlatformFilter(game, activePlatform);
           const matchesQuery = !query || game.name.toLowerCase().includes(query);
           return matchesPlatform && matchesQuery;
         }),
@@ -1637,7 +1681,29 @@ export function App() {
 
   async function handleLaunch(game: Game) {
     if (game.is_emulated && game.rom_iso_path) {
-      setStatus(`${game.name}: emulador no configurado todavía`);
+      if (!game.executable_path) {
+        setStatus(`${game.name}: no se detectó emulador para ${game.console || 'esta ROM'}`);
+        return;
+      }
+
+      setStatus(`LANZANDO ${game.name.toUpperCase()} (${(game.console || 'EMULADOR').toUpperCase()})...`);
+      try {
+        await invokeCmd('launch_emulated_game', {
+          gameId: game.id,
+          emulatorPath: game.executable_path,
+          romIsoPath: game.rom_iso_path,
+          emulatorArgs: game.arguments || null,
+        });
+        setStatus(`${game.name.toUpperCase()} EN EJECUCIÓN`);
+
+        setTimeout(async () => {
+          const refreshed = await invokeCmd<Game[]>('list_games');
+          setGames(refreshed);
+        }, 1500);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setStatus(`ERROR AL LANZAR: ${message}`);
+      }
       return;
     }
 
@@ -1983,7 +2049,7 @@ export function App() {
                           <h3 className="truncate text-base font-bold text-white">{game.name}</h3>
                           <p className="truncate font-mono text-[11px] text-gray-400">
                             {PLATFORM_LABELS[game.platform] || game.platform.toUpperCase()} ·{' '}
-                            {game.saga || 'Sin saga'}
+                            {game.saga || 'Otros'}
                           </p>
                           <div className="mt-2 flex flex-wrap items-center gap-2">
                             <span className="rounded border border-gray-700 px-2 py-0.5 font-mono text-[10px] text-gray-300">

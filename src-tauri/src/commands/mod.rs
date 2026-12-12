@@ -340,6 +340,7 @@ pub async fn get_games_by_saga(state: State<'_, DbState>) -> Result<GroupingResu
             } else {
                 Some(row.executable_path)
             },
+            arguments: row.arguments,
             rom_iso_path: row.rom_iso_path,
             saga: row.saga,
             console: row.console,

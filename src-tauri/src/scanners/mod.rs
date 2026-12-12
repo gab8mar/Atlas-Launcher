@@ -23,6 +23,7 @@ pub struct DetectedGame {
     pub name: String,
     pub platform: String,
     pub executable_path: Option<String>,
+    pub arguments: Option<String>,
     pub rom_iso_path: Option<String>,
     pub saga: Option<String>,
     pub console: Option<String>,
@@ -36,12 +37,28 @@ impl DetectedGame {
             name,
             platform: platform.to_string(),
             executable_path: None,
+            arguments: None,
             rom_iso_path: None,
             saga: None,
             console: Some("PC".to_string()),
             release_year: None,
             cover_path: None,
         }
+    }
+}
+
+/// Devuelve las unidades de disco disponibles en Windows (C:\, D:\, E:\, ...).
+fn available_drives() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        ('C'..='Z')
+            .map(|letter| PathBuf::from(format!("{}:\\", letter)))
+            .filter(|root| root.exists())
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }
 
@@ -610,7 +627,7 @@ foreach ($dir in $urlDirs) {
                     continue;
                 }
 
-                let mut game = DetectedGame::new(clean_shortcut_name(&name), "custom");
+                let mut game = DetectedGame::new(normalize_game_name(&name), "custom");
                 game.executable_path = Some(target);
                 game.console = Some("PC".to_string());
                 games.push(game);
@@ -643,6 +660,24 @@ fn clean_shortcut_name(name: &str) -> String {
         .to_string()
 }
 
+/// Normaliza nombres abreviados o alternativos conocidos para mostrar el título oficial
+/// y mejorar el emparejamiento de portadas y sagas.
+fn normalize_game_name(raw: &str) -> String {
+    let cleaned = clean_shortcut_name(raw);
+    let lower = cleaned.to_lowercase();
+
+    match lower.as_str() {
+        "age of pirates 2" | "age of pirates ii" | "age of pirates 2: city of abandoned ships" => {
+            "Sea Dogs: City of Abandoned Ships".to_string()
+        }
+        "tew2010" | "tew 2010" | "total.extreme.wrestling.2010" => {
+            "Total Extreme Wrestling 2010".to_string()
+        }
+        "halo ce" | "halo custom edition" => "Halo: Combat Evolved".to_string(),
+        _ => cleaned,
+    }
+}
+
 fn is_non_game_shortcut(name: &str, target: &Path) -> bool {
     const EXACT: &[&str] = &[
         "go", "sourcetree", "opencode", "scrcpy", "zoom", "discord", "steam", "brave",
@@ -650,13 +685,17 @@ fn is_non_game_shortcut(name: &str, target: &Path) -> bool {
         "audacity", "gimp-3.2", "gimp-3.0", "inkscape", "krita", "libresprite",
         "qbittorrent", "rustdesk", "irium", "forticlient", "acrord32", "epson",
         "unins000", "uninstall", "antigravity", "notepad", "pcsx2", "pcsx2-qt",
+        "ppssppwindows64", "ppssppwindows", "melonds", "desmume", "citra-qt",
         "retroarch", "dolphin", "rpcs3", "ryujinx", "mgba", "dosbox", "atlas launcher",
-        "atlas-launcher",
+        "atlas-launcher", "cliente de riot", "riot client", "riotclientservices",
+        "riotclientux", "epicgameslauncher", "gog galaxy", "ea desktop",
+        "ubisoft connect", "battle.net",
     ];
     const CONTAINS: &[&str] = &[
         "uninstall", "desinstalar", "readme", "servidor", "escritorio remoto",
         "chrome remote", "vpn", "webcam", "driver", "actualiz", "update", "audacity",
-        "gimp",
+        "gimp", "riot client", "cliente de riot", "riotclient", "crashhandler",
+        "crashpad", "dxsetup", "vcredist", "vc_redist", "redist", "unitycrash",
     ];
 
     let lower_name = name.to_lowercase();
@@ -692,8 +731,224 @@ fn is_non_game_shortcut(name: &str, target: &Path) -> bool {
 }
 
 /* -------------------------------------------------------------------------- */
+/*                                RIOT GAMES                                  */
+/* -------------------------------------------------------------------------- */
+
+pub struct RiotScanner;
+
+impl RiotScanner {
+    pub fn new() -> Self {
+        Self
+    }
+
+    fn find_riot_client_exe() -> Option<PathBuf> {
+        let installs_json = PathBuf::from("C:\\ProgramData\\Riot Games\\RiotClientInstalls.json");
+        if let Ok(content) = std::fs::read_to_string(&installs_json) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&content) {
+                for key in ["rc_live", "rc_default", "rc_beta"] {
+                    if let Some(p) = value.get(key).and_then(|v| v.as_str()) {
+                        let path = PathBuf::from(p.replace('/', "\\"));
+                        if path.exists() {
+                            return Some(path);
+                        }
+                    }
+                }
+                if let Some(obj) = value.get("patchlines").and_then(|v| v.as_object()) {
+                    for val in obj.values() {
+                        if let Some(p) = val.as_str() {
+                            let path = PathBuf::from(p.replace('/', "\\"));
+                            if path.exists() {
+                                return Some(path);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for drive in available_drives() {
+            let candidate = drive
+                .join("Riot Games")
+                .join("Riot Client")
+                .join("RiotClientServices.exe");
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+
+        None
+    }
+
+    pub fn scan(&self) -> Result<Vec<DetectedGame>, String> {
+        #[cfg(windows)]
+        {
+            let Some(client_exe) = Self::find_riot_client_exe() else {
+                return Ok(Vec::new());
+            };
+
+            let mut riot_roots: Vec<PathBuf> = Vec::new();
+            if let Some(client_dir) = client_exe.parent() {
+                if let Some(riot_dir) = client_dir.parent() {
+                    riot_roots.push(riot_dir.to_path_buf());
+                }
+            }
+            for drive in available_drives() {
+                let candidate = drive.join("Riot Games");
+                if candidate.exists() && !riot_roots.contains(&candidate) {
+                    riot_roots.push(candidate);
+                }
+            }
+
+            const PRODUCTS: &[(&str, &str, &str)] = &[
+                ("League of Legends", "League of Legends", "league_of_legends"),
+                ("VALORANT", "VALORANT", "valorant"),
+                ("Legends of Runeterra", "Legends of Runeterra", "bacon"),
+            ];
+
+            let mut games = Vec::new();
+            let mut seen: HashSet<&str> = HashSet::new();
+            let client_exe_str = client_exe.to_string_lossy().to_string();
+
+            for root in riot_roots {
+                for (folder, display_name, product_id) in PRODUCTS {
+                    if root.join(folder).exists() && seen.insert(*product_id) {
+                        let mut game = DetectedGame::new((*display_name).to_string(), "riot");
+                        game.executable_path = Some(client_exe_str.clone());
+                        game.arguments = Some(format!(
+                            "--launch-product={} --launch-patchline=live",
+                            product_id
+                        ));
+                        game.console = Some("PC".to_string());
+                        games.push(game);
+                    }
+                }
+            }
+
+            return Ok(games);
+        }
+
+        #[cfg(not(windows))]
+        {
+            Ok(Vec::new())
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- */
 /*                        EMULADORES Y ROMS / ISOS                            */
 /* -------------------------------------------------------------------------- */
+
+#[derive(Debug, Clone)]
+pub struct DetectedEmulator {
+    pub name: String,
+    pub console: String,
+    pub executable: PathBuf,
+}
+
+struct EmulatorSpec {
+    name: &'static str,
+    console: &'static str,
+    exe_names: &'static [&'static str],
+    folder_hints: &'static [&'static str],
+}
+
+const EMULATOR_SPECS: &[EmulatorSpec] = &[
+    EmulatorSpec {
+        name: "PCSX2",
+        console: "PS2",
+        exe_names: &["pcsx2-qt.exe", "pcsx2.exe"],
+        folder_hints: &["PCSX2", "PS2"],
+    },
+    EmulatorSpec {
+        name: "PPSSPP",
+        console: "PSP",
+        exe_names: &["PPSSPPWindows64.exe", "PPSSPPWindows.exe"],
+        folder_hints: &["PPSSPP", "PSP"],
+    },
+    EmulatorSpec {
+        name: "melonDS",
+        console: "Nintendo DS",
+        exe_names: &["melonDS.exe"],
+        folder_hints: &["melonDS", "NDS", "Nintendo DS"],
+    },
+    EmulatorSpec {
+        name: "DeSmuME",
+        console: "Nintendo DS",
+        exe_names: &["DeSmuME.exe", "DeSmuME_0.9.13_x64.exe", "DeSmuME_0.9.11_x64.exe"],
+        folder_hints: &["DeSmuME", "NDS", "Nintendo DS"],
+    },
+    EmulatorSpec {
+        name: "Dolphin",
+        console: "GameCube / Wii",
+        exe_names: &["Dolphin.exe"],
+        folder_hints: &["Dolphin", "GameCube", "Wii"],
+    },
+    EmulatorSpec {
+        name: "RPCS3",
+        console: "PS3",
+        exe_names: &["rpcs3.exe"],
+        folder_hints: &["RPCS3", "PS3"],
+    },
+    EmulatorSpec {
+        name: "Ryujinx",
+        console: "Nintendo Switch",
+        exe_names: &["Ryujinx.exe"],
+        folder_hints: &["Ryujinx", "Switch"],
+    },
+    EmulatorSpec {
+        name: "Citra",
+        console: "Nintendo 3DS",
+        exe_names: &["citra-qt.exe"],
+        folder_hints: &["Citra", "3DS"],
+    },
+    EmulatorSpec {
+        name: "mGBA",
+        console: "Game Boy Advance",
+        exe_names: &["mGBA.exe"],
+        folder_hints: &["mGBA", "GBA"],
+    },
+    EmulatorSpec {
+        name: "RetroArch",
+        console: "Retro",
+        exe_names: &["retroarch.exe"],
+        folder_hints: &["RetroArch-Win64", "RetroArch"],
+    },
+    EmulatorSpec {
+        name: "DOSBox",
+        console: "DOS",
+        exe_names: &["DOSBox.exe"],
+        folder_hints: &["DOSBox-0.74-3", "DOSBox"],
+    },
+];
+
+fn find_exe_in_dir(dir: &Path, exe_names: &[&str]) -> Option<PathBuf> {
+    for exe in exe_names {
+        let candidate = dir.join(exe);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    // Búsqueda tolerante (por ejemplo DeSmuME con versión en el nombre)
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let file_name = p
+                .file_name()
+                .map(|s| s.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            for exe in exe_names {
+                let prefix = exe.trim_end_matches(".exe").to_lowercase();
+                if file_name.ends_with(".exe") && file_name.starts_with(&prefix) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
 
 pub struct EmulatorScanner;
 
@@ -702,70 +957,91 @@ impl EmulatorScanner {
         Self
     }
 
-    /// Detecta emuladores instalados en rutas habituales.
-    pub fn detect_installed(&self) -> Vec<(String, PathBuf)> {
-        let candidates: &[(&str, &[&str])] = &[
-            (
-                "RetroArch",
-                &[
-                    "C:\\RetroArch-Win64\\retroarch.exe",
-                    "C:\\RetroArch\\retroarch.exe",
-                    "D:\\RetroArch-Win64\\retroarch.exe",
-                ],
-            ),
-            (
-                "Dolphin",
-                &[
-                    "C:\\Program Files\\Dolphin\\Dolphin.exe",
-                    "C:\\Program Files (x86)\\Dolphin\\Dolphin.exe",
-                    "C:\\Dolphin\\Dolphin.exe",
-                ],
-            ),
-            (
-                "PCSX2",
-                &[
-                    "C:\\Program Files\\PCSX2\\pcsx2-qt.exe",
-                    "C:\\Program Files (x86)\\PCSX2\\pcsx2-qt.exe",
-                    "C:\\PCSX2\\pcsx2-qt.exe",
-                ],
-            ),
-            (
-                "RPCS3",
-                &["C:\\RPCS3\\rpcs3.exe", "C:\\Program Files\\RPCS3\\rpcs3.exe"],
-            ),
-            (
-                "Ryujinx",
-                &[
-                    "C:\\Ryujinx\\Ryujinx.exe",
-                    "C:\\Program Files\\Ryujinx\\Ryujinx.exe",
-                ],
-            ),
-            (
-                "mGBA",
-                &[
-                    "C:\\Program Files\\mGBA\\mGBA.exe",
-                    "C:\\Program Files (x86)\\mGBA\\mGBA.exe",
-                ],
-            ),
-            (
-                "DOSBox",
-                &[
-                    "C:\\Program Files\\DOSBox-0.74-3\\DOSBox.exe",
-                    "C:\\Program Files (x86)\\DOSBox-0.74-3\\DOSBox.exe",
-                ],
-            ),
-        ];
-
+    /// Detecta emuladores instalados en todos los discos disponibles.
+    pub fn detect_installed(&self) -> Vec<DetectedEmulator> {
         let mut found = Vec::new();
-        for (name, paths) in candidates {
-            for path in *paths {
-                let p = PathBuf::from(path);
+        let mut seen_names: HashSet<&str> = HashSet::new();
+
+        let mut search_bases: Vec<PathBuf> = Vec::new();
+        for drive in available_drives() {
+            search_bases.push(drive.clone());
+            for sub in [
+                "Program Files",
+                "Program Files (x86)",
+                "Emuladores",
+                "Emulation",
+                "Emulators",
+                "portable",
+                "Games",
+                "Juegos",
+            ] {
+                let p = drive.join(sub);
                 if p.exists() {
-                    found.push((name.to_string(), p));
-                    break;
+                    search_bases.push(p);
                 }
             }
         }
+
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let p = PathBuf::from(local_app);
+            if p.exists() {
+                search_bases.push(p);
+            }
+        }
+
+        for spec in EMULATOR_SPECS {
+            if seen_names.contains(spec.name) {
+                continue;
+            }
+
+            'outer: for base in &search_bases {
+                // Coincidencia directa por nombre de carpeta conocida
+                for hint in spec.folder_hints {
+                    let dir = base.join(hint);
+                    if dir.is_dir() {
+                        if let Some(exe) = find_exe_in_dir(&dir, spec.exe_names) {
+                            found.push(DetectedEmulator {
+                                name: spec.name.to_string(),
+                                console: spec.console.to_string(),
+                                executable: exe,
+                            });
+                            seen_names.insert(spec.name);
+                            break 'outer;
+                        }
+                    }
+                }
+
+                // Coincidencia si el directorio base contiene subcarpetas que empiecen por el nombre del emulador (p. ej. "PCSX2 2.0", "PPSSPP")
+                if let Ok(entries) = std::fs::read_dir(base) {
+                    for entry in entries.flatten() {
+                        let sub = entry.path();
+                        if !sub.is_dir() {
+                            continue;
+                        }
+                        let dir_lower = sub
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_lowercase())
+                            .unwrap_or_default();
+                        if spec
+                            .folder_hints
+                            .iter()
+                            .any(|h| dir_lower.contains(&h.to_lowercase()))
+                        {
+                            if let Some(exe) = find_exe_in_dir(&sub, spec.exe_names) {
+                                found.push(DetectedEmulator {
+                                    name: spec.name.to_string(),
+                                    console: spec.console.to_string(),
+                                    executable: exe,
+                                });
+                                seen_names.insert(spec.name);
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         found
     }
 }
@@ -775,11 +1051,110 @@ impl EmulatorScanner {
 /* -------------------------------------------------------------------------- */
 
 const ROM_EXTENSIONS: &[&str] = &[
-    "iso", "bin", "cue", "nsp", "xci", "gba", "gbc", "nes", "sfc", "snes", "md", "gen", "gcm",
-    "wbfs", "ciso", "nkit", "chd", "nds", "3ds", "cia",
+    "iso", "cso", "pbp", "bin", "cue", "nsp", "xci", "nsz", "xcz", "gba", "gbc", "nes", "sfc",
+    "snes", "md", "gen", "gcm", "wbfs", "ciso", "nkit", "chd", "nds", "3ds", "cia",
 ];
 
-fn scan_rom_directory(dir: &Path, depth: usize, games: &mut Vec<DetectedGame>) {
+/// Limpia etiquetas de región/versión en nombres de ROMs/ISOs para mostrar un título limpio
+/// y facilitar la descarga de carátulas.
+fn clean_rom_name(stem: &str) -> String {
+    let mut result = String::with_capacity(stem.len());
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+
+    for ch in stem.chars() {
+        match ch {
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            '[' => bracket_depth += 1,
+            ']' => bracket_depth = bracket_depth.saturating_sub(1),
+            _ if paren_depth == 0 && bracket_depth == 0 => result.push(ch),
+            _ => {}
+        }
+    }
+
+    let cleaned = result.replace('_', " ").trim().to_string();
+    if cleaned.is_empty() {
+        stem.trim().to_string()
+    } else {
+        normalize_game_name(&cleaned)
+    }
+}
+
+fn infer_rom_console(path: &Path, ext: &str, emulators: &[DetectedEmulator]) -> &'static str {
+    let lower_path = path.to_string_lossy().to_lowercase();
+
+    if lower_path.contains("\\psp") || lower_path.contains("ppsspp") {
+        return "PSP";
+    }
+    if lower_path.contains("\\ps2") || lower_path.contains("pcsx2") {
+        return "PS2";
+    }
+    if lower_path.contains("\\ps3") || lower_path.contains("rpcs3") {
+        return "PS3";
+    }
+    if lower_path.contains("\\nds")
+        || lower_path.contains("nintendo ds")
+        || lower_path.contains("melonds")
+        || lower_path.contains("desmume")
+    {
+        return "Nintendo DS";
+    }
+    if lower_path.contains("\\3ds") || lower_path.contains("citra") {
+        return "Nintendo 3DS";
+    }
+    if lower_path.contains("\\switch") || lower_path.contains("ryujinx") {
+        return "Nintendo Switch";
+    }
+    if lower_path.contains("gamecube") || lower_path.contains("\\wii") || lower_path.contains("dolphin") {
+        return "GameCube / Wii";
+    }
+    if lower_path.contains("\\gba") || lower_path.contains("mgba") {
+        return "Game Boy Advance";
+    }
+
+    match ext {
+        "cso" | "pbp" => "PSP",
+        "nds" => "Nintendo DS",
+        "3ds" | "cia" => "Nintendo 3DS",
+        "gba" | "gbc" => "Game Boy Advance",
+        "nsp" | "xci" | "nsz" | "xcz" => "Nintendo Switch",
+        "gcm" | "wbfs" | "ciso" | "nkit" => "GameCube / Wii",
+        "nes" => "NES",
+        "sfc" | "snes" => "SNES",
+        "md" | "gen" => "Mega Drive",
+        "iso" | "bin" | "cue" | "chd" => {
+            if emulators.iter().any(|e| e.console == "PS2") {
+                "PS2"
+            } else if emulators.iter().any(|e| e.console == "PSP") {
+                "PSP"
+            } else if emulators.iter().any(|e| e.console == "GameCube / Wii") {
+                "GameCube / Wii"
+            } else {
+                "Emulador"
+            }
+        }
+        _ => "Emulador",
+    }
+}
+
+fn find_emulator_for_console<'a>(
+    console: &str,
+    emulators: &'a [DetectedEmulator],
+) -> Option<&'a DetectedEmulator> {
+    emulators
+        .iter()
+        .find(|e| e.console.eq_ignore_ascii_case(console))
+        .or_else(|| emulators.iter().find(|e| e.name == "RetroArch"))
+}
+
+fn scan_rom_directory(
+    dir: &Path,
+    depth: usize,
+    emulators: &[DetectedEmulator],
+    seen_roms: &mut HashSet<String>,
+    games: &mut Vec<DetectedGame>,
+) {
     if depth == 0 || !dir.exists() {
         return;
     }
@@ -792,7 +1167,7 @@ fn scan_rom_directory(dir: &Path, depth: usize, games: &mut Vec<DetectedGame>) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            scan_rom_directory(&path, depth - 1, games);
+            scan_rom_directory(&path, depth - 1, emulators, seen_roms, games);
             continue;
         }
 
@@ -805,15 +1180,188 @@ fn scan_rom_directory(dir: &Path, depth: usize, games: &mut Vec<DetectedGame>) {
             continue;
         }
 
-        let name = path
+        let rom_key = path.to_string_lossy().to_lowercase();
+        if !seen_roms.insert(rom_key) {
+            continue;
+        }
+
+        let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
 
-        let mut game = DetectedGame::new(name, "emulator");
+        let console = infer_rom_console(&path, &extension, emulators);
+        let mut game = DetectedGame::new(clean_rom_name(&stem), "emulator");
         game.rom_iso_path = Some(path.to_string_lossy().to_string());
-        game.console = None;
+        game.console = Some(console.to_string());
+        if let Some(emu) = find_emulator_for_console(console, emulators) {
+            game.executable_path = Some(emu.executable.to_string_lossy().to_string());
+        }
         games.push(game);
+    }
+}
+
+/// Escanea carpetas de juegos instaladas en los discos del equipo que no tengan acceso directo en el escritorio.
+pub struct DiskGameScanner;
+
+impl DiskGameScanner {
+    pub fn new() -> Self {
+        Self
+    }
+
+    fn is_skipped_root_dir(name_lower: &str) -> bool {
+        const SKIP: &[&str] = &[
+            "windows",
+            "program files",
+            "program files (x86)",
+            "programdata",
+            "users",
+            "perflogs",
+            "$recycle.bin",
+            "system volume information",
+            "recovery",
+            "atlas-launcher",
+            "atlas launcher",
+            "descargas",
+            "downloads",
+            "documents",
+            "repos",
+            "proyectos python",
+            "gamedev",
+            "memories",
+            "portable",
+            "riot games",
+            "steam",
+            "steamlibrary",
+            "epic games",
+            "emuladores",
+            "emulation",
+            "emulators",
+            "roms",
+            "isos",
+            "qbittorrent",
+            "iriun webcam",
+            "scrcpy-win64-v3.1",
+            "stickman project",
+            "zapfast",
+        ];
+        SKIP.iter().any(|s| name_lower == *s) || name_lower.starts_with('.')
+    }
+
+    fn is_dev_or_tool_dir(dir: &Path) -> bool {
+        dir.join(".git").exists()
+            || dir.join("package.json").exists()
+            || dir.join("Cargo.toml").exists()
+            || dir.join(".venv").exists()
+    }
+
+    fn pick_main_exe(folder: &Path, folder_name: &str) -> Option<PathBuf> {
+        let entries = std::fs::read_dir(folder).ok()?;
+        let folder_clean: String = folder_name
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+
+        let mut candidates: Vec<(i32, PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let is_exe = p
+                .extension()
+                .map(|e| e.eq_ignore_ascii_case("exe"))
+                .unwrap_or(false);
+            if !is_exe {
+                continue;
+            }
+
+            let stem = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if is_non_game_shortcut(&stem, &p) || is_non_game_shortcut(folder_name, &p) {
+                continue;
+            }
+
+            let stem_clean: String = stem
+                .to_lowercase()
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect();
+            let mut score = 0;
+            if !folder_clean.is_empty()
+                && (stem_clean == folder_clean
+                    || folder_clean.contains(&stem_clean)
+                    || stem_clean.contains(&folder_clean))
+            {
+                score += 10;
+            }
+            if stem_clean.contains("setup") || stem_clean.contains("config") {
+                score -= 5;
+            }
+            candidates.push((score, p));
+        }
+
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        candidates.into_iter().next().map(|(_, p)| p)
+    }
+
+    pub fn scan(&self, already_detected_exes: &HashSet<String>) -> Vec<DetectedGame> {
+        let mut games = Vec::new();
+        let mut seen = already_detected_exes.clone();
+
+        for drive in available_drives() {
+            let mut containers: Vec<(PathBuf, bool)> = Vec::new();
+            for sub in ["Games", "Juegos", "Program Files (x86)\\Games", "Program Files\\Games"] {
+                let p = drive.join(sub);
+                if p.is_dir() {
+                    containers.push((p, true));
+                }
+            }
+            // En discos distintos de C:\ revisar también carpetas de juegos en la raíz
+            if !drive.to_string_lossy().to_ascii_uppercase().starts_with("C:") {
+                containers.push((drive.clone(), false));
+            }
+
+            for (container, include_subfolders) in containers {
+                let Ok(entries) = std::fs::read_dir(&container) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let dir = entry.path();
+                    if !dir.is_dir() {
+                        continue;
+                    }
+                    let folder_name = dir
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let lower = folder_name.to_lowercase();
+                    if Self::is_skipped_root_dir(&lower) || Self::is_dev_or_tool_dir(&dir) {
+                        continue;
+                    }
+                    if !include_subfolders && is_non_game_shortcut(&folder_name, &dir) {
+                        continue;
+                    }
+
+                    if let Some(exe) = Self::pick_main_exe(&dir, &folder_name) {
+                        let exe_key = exe.to_string_lossy().to_lowercase();
+                        if seen.insert(exe_key) {
+                            let clean_title = folder_name.replace('.', " ");
+                            let mut game =
+                                DetectedGame::new(normalize_game_name(&clean_title), "custom");
+                            game.executable_path = Some(exe.to_string_lossy().to_string());
+                            game.console = Some("PC".to_string());
+                            games.push(game);
+                        }
+                    }
+                }
+            }
+        }
+
+        games
     }
 }
 
@@ -825,6 +1373,21 @@ pub fn full_scan() -> ScanOutcome {
     let emulator_scanner = EmulatorScanner::new();
     let installed_emulators = emulator_scanner.detect_installed();
 
+    // 1. El escritorio es lo primero en escanearse (absorbe accesos directos de juegos)
+    let mut detected_exes: HashSet<String> = HashSet::new();
+    match DesktopScanner::new().scan() {
+        Ok(mut found) => {
+            for g in &found {
+                if let Some(exe) = &g.executable_path {
+                    detected_exes.insert(exe.to_lowercase());
+                }
+            }
+            platforms_scanned.push("desktop".to_string());
+            games.append(&mut found);
+        }
+        Err(e) => errors.push(format!("Escritorio: {}", e)),
+    }
+
     match SteamScanner::new().scan() {
         Ok(mut found) => {
             platforms_scanned.push("steam".to_string());
@@ -835,6 +1398,11 @@ pub fn full_scan() -> ScanOutcome {
 
     match EpicScanner::new().scan() {
         Ok(mut found) => {
+            for g in &found {
+                if let Some(exe) = &g.executable_path {
+                    detected_exes.insert(exe.to_lowercase());
+                }
+            }
             platforms_scanned.push("epic".to_string());
             games.append(&mut found);
         }
@@ -843,36 +1411,76 @@ pub fn full_scan() -> ScanOutcome {
 
     match GogScanner::new().scan() {
         Ok(mut found) => {
+            for g in &found {
+                if let Some(exe) = &g.executable_path {
+                    detected_exes.insert(exe.to_lowercase());
+                }
+            }
             platforms_scanned.push("gog".to_string());
             games.append(&mut found);
         }
         Err(e) => errors.push(format!("GOG: {}", e)),
     }
 
-    match DesktopScanner::new().scan() {
+    match RiotScanner::new().scan() {
         Ok(mut found) => {
-            platforms_scanned.push("desktop".to_string());
-            games.append(&mut found);
+            if !found.is_empty() {
+                platforms_scanned.push("riot".to_string());
+                games.append(&mut found);
+            }
         }
-        Err(e) => errors.push(format!("Escritorio: {}", e)),
+        Err(e) => errors.push(format!("Riot: {}", e)),
     }
 
-    // ROMs/ISOs en carpetas habituales (si existen)
-    let rom_roots = [
-        "C:\\Emuladores",
-        "C:\\Emulation",
-        "C:\\ROMs",
-        "D:\\Emuladores",
-        "D:\\Emulation",
-        "D:\\ROMs",
-        "D:\\Roms",
-    ];
-    let mut rom_games = Vec::new();
-    for root in rom_roots {
-        let path = PathBuf::from(root);
-        if path.exists() {
-            scan_rom_directory(&path, 5, &mut rom_games);
+    // 2. Escanear el resto del equipo buscando juegos instalados sin acceso directo
+    let mut disk_games = DiskGameScanner::new().scan(&detected_exes);
+    if !disk_games.is_empty() {
+        platforms_scanned.push("disk".to_string());
+        games.append(&mut disk_games);
+    }
+
+    // 3. Escanear ROMs/ISOs en todos los discos y dentro de los emuladores detectados
+    let mut rom_roots: Vec<PathBuf> = Vec::new();
+    for drive in available_drives() {
+        for sub in [
+            "Emuladores",
+            "Emulation",
+            "Emulators",
+            "ROMs",
+            "Roms",
+            "ISOs",
+            "Games\\ROMs",
+            "Games\\ISOs",
+            "Juegos\\ROMs",
+            "Juegos\\ISOs",
+        ] {
+            let p = drive.join(sub);
+            if p.exists() {
+                rom_roots.push(p);
+            }
         }
+    }
+    for emu in &installed_emulators {
+        if let Some(parent) = emu.executable.parent() {
+            for sub in ["games", "roms", "isos", "Games", "ROMs", "ISOs"] {
+                let p = parent.join(sub);
+                if p.exists() && !rom_roots.contains(&p) {
+                    rom_roots.push(p);
+                }
+            }
+        }
+    }
+
+    let mut rom_games = Vec::new();
+    let mut seen_roms: HashSet<String> = HashSet::new();
+    for root in rom_roots {
+        scan_rom_directory(
+            &root,
+            5,
+            &installed_emulators,
+            &mut seen_roms,
+            &mut rom_games,
+        );
     }
     if !rom_games.is_empty() {
         platforms_scanned.push("emulator".to_string());
@@ -924,5 +1532,21 @@ mod tests {
 
         let web_url = "[InternetShortcut]\nURL=https://github.com/gab8mar/Atlas-Launcher\n";
         assert!(!is_game_url_shortcut(web_url));
+    }
+
+    #[test]
+    fn normalizes_known_aliases_and_rom_names() {
+        assert_eq!(
+            normalize_game_name("Age of Pirates 2"),
+            "Sea Dogs: City of Abandoned Ships"
+        );
+        assert_eq!(
+            normalize_game_name("TEW2010"),
+            "Total Extreme Wrestling 2010"
+        );
+        assert_eq!(
+            clean_rom_name("God of War (USA) [SCUS-97399]"),
+            "God of War"
+        );
     }
 }
