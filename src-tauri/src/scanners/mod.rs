@@ -410,6 +410,75 @@ impl GogScanner {
 
 pub struct DesktopScanner;
 
+/// Carpeta interna donde Atlas Launcher guarda los accesos directos absorbidos del escritorio.
+fn shortcuts_vault_dir() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .map(|v| PathBuf::from(v).join("AtlasLauncher"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("AtlasLauncher"));
+    let vault = base.join("shortcuts");
+    let _ = std::fs::create_dir_all(&vault);
+    vault
+}
+
+/// Mueve un acceso directo del escritorio hacia la bóveda interna del launcher.
+fn move_shortcut_to_vault(source: &Path, vault: &Path) {
+    let Some(file_name) = source.file_name() else {
+        return;
+    };
+
+    if source
+        .parent()
+        .map(|p| p.to_string_lossy().eq_ignore_ascii_case(&vault.to_string_lossy()))
+        .unwrap_or(false)
+    {
+        return;
+    }
+
+    if let Err(err) = std::fs::create_dir_all(vault) {
+        tracing::warn!("No se pudo crear la carpeta de accesos directos {:?}: {}", vault, err);
+        return;
+    }
+
+    let dest = vault.join(file_name);
+    if dest.exists() {
+        let _ = std::fs::remove_file(&dest);
+    }
+
+    if std::fs::rename(source, &dest).is_ok() {
+        return;
+    }
+
+    match std::fs::copy(source, &dest) {
+        Ok(_) => {
+            if let Err(err) = std::fs::remove_file(source) {
+                tracing::warn!(
+                    "Se copió el acceso directo {:?} a {:?}, pero no se pudo eliminar del escritorio: {}",
+                    source,
+                    dest,
+                    err
+                );
+            }
+        }
+        Err(err) => {
+            tracing::warn!(
+                "No se pudo mover el acceso directo {:?} a {:?}: {}",
+                source,
+                dest,
+                err
+            );
+        }
+    }
+}
+
+/// Determina si un archivo `.url` apunta a un juego de Steam o Epic Games.
+fn is_game_url_shortcut(content: &str) -> bool {
+    content.lines().any(|line| {
+        let lower = line.trim().to_ascii_lowercase();
+        lower.starts_with("url=steam://rungameid/")
+            || lower.starts_with("url=com.epicgames.launcher://")
+    })
+}
+
 impl DesktopScanner {
     pub fn new() -> Self {
         Self
@@ -418,28 +487,42 @@ impl DesktopScanner {
     pub fn scan(&self) -> Result<Vec<DetectedGame>, String> {
         #[cfg(windows)]
         {
+            let vault = shortcuts_vault_dir();
             let script = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 $shell = New-Object -ComObject WScript.Shell
-$dirs = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'))
-$items = @()
-foreach ($dir in $dirs) {
-  if (Test-Path -LiteralPath $dir) {
-    Get-ChildItem -LiteralPath $dir -Filter *.lnk -File | ForEach-Object {
-      $shortcut = $shell.CreateShortcut($_.FullName)
-      $items += [pscustomobject]@{
-        Name = $_.BaseName
-        Target = $shortcut.TargetPath
-        Arguments = $shortcut.Arguments
-        WorkDir = $shortcut.WorkingDirectory
-      }
+$vault = $env:ATLAS_SHORTCUTS_VAULT
+$desktop = [Environment]::GetFolderPath('Desktop')
+$pubDesktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
+$lnkDirs = @($vault, $desktop, $pubDesktop) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+$lnkItems = @()
+foreach ($dir in $lnkDirs) {
+  Get-ChildItem -LiteralPath $dir -Filter *.lnk -File | ForEach-Object {
+    $shortcut = $shell.CreateShortcut($_.FullName)
+    $lnkItems += [pscustomobject]@{
+      Name = $_.BaseName
+      FullName = $_.FullName
+      Target = $shortcut.TargetPath
+      Arguments = $shortcut.Arguments
+      WorkDir = $shortcut.WorkingDirectory
     }
   }
 }
-ConvertTo-Json -InputObject @($items) -Compress
+$urlDirs = @($desktop, $pubDesktop) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+$urlPaths = @()
+foreach ($dir in $urlDirs) {
+  Get-ChildItem -LiteralPath $dir -Filter *.url -File | ForEach-Object {
+    $urlPaths += $_.FullName
+  }
+}
+[pscustomobject]@{
+  Lnk = @($lnkItems)
+  Url = @($urlPaths)
+} | ConvertTo-Json -Depth 3 -Compress
 "#;
 
             let output = std::process::Command::new("powershell")
+                .env("ATLAS_SHORTCUTS_VAULT", &vault)
                 .args([
                     "-NoProfile",
                     "-NonInteractive",
@@ -459,17 +542,33 @@ ConvertTo-Json -InputObject @($items) -Compress
             let value: serde_json::Value = serde_json::from_str(stdout.trim())
                 .map_err(|e| format!("Respuesta inválida de PowerShell: {}", e))?;
 
-            let entries: Vec<serde_json::Value> = match value {
-                serde_json::Value::Array(items) => items,
-                other => vec![other],
+            let lnk_entries: Vec<serde_json::Value> = match value.get("Lnk") {
+                Some(serde_json::Value::Array(items)) => items.clone(),
+                Some(serde_json::Value::Null) | None => Vec::new(),
+                Some(other) => vec![other.clone()],
+            };
+
+            let url_entries: Vec<String> = match value.get("Url") {
+                Some(serde_json::Value::Array(items)) => items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect(),
+                Some(serde_json::Value::String(s)) => vec![s.clone()],
+                _ => Vec::new(),
             };
 
             let mut games = Vec::new();
             let mut seen: HashSet<String> = HashSet::new();
 
-            for item in entries {
+            for item in lnk_entries {
                 let name = item
                     .get("Name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let full_name = item
+                    .get("FullName")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .trim()
@@ -499,6 +598,13 @@ ConvertTo-Json -InputObject @($items) -Compress
                     continue;
                 }
 
+                if !full_name.is_empty() {
+                    let lnk_path = PathBuf::from(&full_name);
+                    if !lnk_path.starts_with(&vault) {
+                        move_shortcut_to_vault(&lnk_path, &vault);
+                    }
+                }
+
                 let key = target.to_lowercase();
                 if !seen.insert(key) {
                     continue;
@@ -508,6 +614,16 @@ ConvertTo-Json -InputObject @($items) -Compress
                 game.executable_path = Some(target);
                 game.console = Some("PC".to_string());
                 games.push(game);
+            }
+
+            // Absorber también accesos directos `.url` de juegos de Steam/Epic del escritorio
+            for url_str in url_entries {
+                let url_path = PathBuf::from(&url_str);
+                if let Ok(content) = std::fs::read_to_string(&url_path) {
+                    if is_game_url_shortcut(&content) {
+                        move_shortcut_to_vault(&url_path, &vault);
+                    }
+                }
             }
 
             return Ok(games);
@@ -796,5 +912,17 @@ mod tests {
     fn vdf_paths_extraction() {
         let content = "\"libraryfolders\"\n{\n \"0\" { \"path\" \"C:\\\\Games\" }\n}";
         assert_eq!(extract_vdf_paths(content), vec!["C:\\Games".to_string()]);
+    }
+
+    #[test]
+    fn game_url_shortcut_detection() {
+        let steam_url = "[InternetShortcut]\nURL=steam://rungameid/1091500\nIconIndex=0\n";
+        assert!(is_game_url_shortcut(steam_url));
+
+        let epic_url = "[InternetShortcut]\r\n  url=com.epicgames.launcher://apps/Fortnite?action=launch&silent=true\r\n";
+        assert!(is_game_url_shortcut(epic_url));
+
+        let web_url = "[InternetShortcut]\nURL=https://github.com/gab8mar/Atlas-Launcher\n";
+        assert!(!is_game_url_shortcut(web_url));
     }
 }
