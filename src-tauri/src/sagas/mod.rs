@@ -67,7 +67,32 @@ static SAGA_RULES: &[(&str, &str)] = &[
     ("dragon age", "Dragon Age"),
     ("xcom", "XCOM"),
     ("football manager", "Football Manager"),
-    ("age of pirates", "Age of Pirates"),
+    ("soccer manager", "Soccer Manager"),
+    ("age of pirates", "Age of Pirates / Sea Dogs"),
+    ("sea dogs", "Age of Pirates / Sea Dogs"),
+    ("left 4 dead", "Left 4 Dead"),
+    ("total extreme wrestling", "Total Extreme Wrestling"),
+    ("tew", "Total Extreme Wrestling"),
+    ("payday", "PAYDAY"),
+    ("grand theft auto", "Grand Theft Auto"),
+    ("gta ", "Grand Theft Auto"),
+    ("half-life", "Half-Life"),
+    ("portal", "Portal"),
+    ("counter-strike", "Counter-Strike"),
+    ("bioshock", "BioShock"),
+    ("borderlands", "Borderlands"),
+    ("dark souls", "Dark Souls"),
+    ("metal gear", "Metal Gear"),
+    ("kingdom hearts", "Kingdom Hearts"),
+    ("persona", "Persona"),
+    ("monster hunter", "Monster Hunter"),
+    ("silent hill", "Silent Hill"),
+    ("tomb raider", "Tomb Raider"),
+    ("far cry", "Far Cry"),
+    ("need for speed", "Need for Speed"),
+    ("civilization", "Civilization"),
+    ("age of empires", "Age of Empires"),
+    ("total war", "Total War"),
 ];
 
 /// Detecta la saga de un título usando reglas estáticas.
@@ -141,12 +166,23 @@ mod tests {
             name: name.to_string(),
             platform: "emulator".to_string(),
             executable_path: None,
+            arguments: None,
             rom_iso_path: None,
             saga: None,
             console: Some("NES".to_string()),
             release_year: Some(1986),
             cover_path: None,
         }
+    }
+
+    #[test]
+    fn test_left_4_dead_saga() {
+        assert_eq!(detect_saga("Left 4 Dead"), Some("Left 4 Dead"));
+        assert_eq!(detect_saga("Left 4 Dead 2"), Some("Left 4 Dead"));
+        assert_eq!(
+            detect_saga("Sea Dogs: City of Abandoned Ships"),
+            Some("Age of Pirates / Sea Dogs")
+        );
     }
 
     #[test]

@@ -199,6 +199,7 @@ async fn create_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         ("steam", "Steam", "#0a98fc"),
         ("epic", "Epic Games Store", "#5f128d"),
         ("gog", "GOG", "#ff4500"),
+        ("riot", "Riot Games", "#d13639"),
         ("emulator", "Emulador", "#00ff88"),
         ("custom", "Personalizado", "#ffcc00"),
     ] {
@@ -290,14 +291,15 @@ pub async fn save_games(pool: &SqlitePool, games: &[DetectedGame]) -> Result<usi
         sqlx::query(
             r#"
             INSERT INTO games (
-                uuid, name, saga_id, platform_id, executable_path, rom_iso_path,
+                uuid, name, saga_id, platform_id, executable_path, arguments, rom_iso_path,
                 cover_path, is_emulated, console, release_year, installed, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, CURRENT_TIMESTAMP)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, CURRENT_TIMESTAMP)
             ON CONFLICT(uuid) DO UPDATE SET
                 name = excluded.name,
                 saga_id = excluded.saga_id,
                 platform_id = excluded.platform_id,
                 executable_path = excluded.executable_path,
+                arguments = excluded.arguments,
                 rom_iso_path = excluded.rom_iso_path,
                 cover_path = CASE
                     WHEN games.cover_path IS NOT NULL AND TRIM(games.cover_path) != '' THEN games.cover_path
@@ -315,6 +317,7 @@ pub async fn save_games(pool: &SqlitePool, games: &[DetectedGame]) -> Result<usi
         .bind(saga_id)
         .bind(platform_id)
         .bind(&executable)
+        .bind(game.arguments.as_deref())
         .bind(game.rom_iso_path.as_deref())
         .bind(game.cover_path.as_deref())
         .bind(game.rom_iso_path.is_some())
