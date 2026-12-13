@@ -15,6 +15,12 @@ export default {
           neonCyan: '#00ffff',
           neonGreen: '#00ff44',
           neonYellow: '#ffcc00',
+        },
+        neon: {
+          pink: '#ff0055',
+          cyan: '#00ffff',
+          green: '#00ff44',
+          yellow: '#ffcc00',
         }
       },
       fontFamily: {
