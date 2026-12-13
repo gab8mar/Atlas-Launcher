@@ -661,7 +661,7 @@ impl MetadataClient {
         let target = if cleaned.is_empty() { game_name } else { &cleaned };
         let search_term = format!("{} video game", target);
         let url = format!(
-            "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch={}&gsrlimit=5&prop=pageimages&piprop=thumbnail&pithumbsize=600&format=json",
+            "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch={}&gsrlimit=5&prop=pageimages&piprop=thumbnail&pithumbsize=600&pilicense=any&format=json",
             encode_segment(&search_term)
         );
 
