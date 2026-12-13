@@ -666,6 +666,10 @@ fn normalize_game_name(raw: &str) -> String {
     let cleaned = clean_shortcut_name(raw);
     let lower = cleaned.to_lowercase();
 
+    if lower.starts_with("simpsons hit & run") || lower.starts_with("the simpsons hit & run") {
+        return "The Simpsons: Hit & Run".to_string();
+    }
+
     match lower.as_str() {
         "age of pirates 2" | "age of pirates ii" | "age of pirates 2: city of abandoned ships" => {
             "Sea Dogs: City of Abandoned Ships".to_string()
@@ -674,6 +678,22 @@ fn normalize_game_name(raw: &str) -> String {
             "Total Extreme Wrestling 2010".to_string()
         }
         "halo ce" | "halo custom edition" => "Halo: Combat Evolved".to_string(),
+        "ben 10 poe" | "ben 10 protector of earth" => {
+            "Ben 10: Protector of Earth".to_string()
+        }
+        "dbz bt3 vl final" | "dbz bt3" | "dbz budokai tenkaichi 3" => {
+            "Dragon Ball Z: Budokai Tenkaichi 3".to_string()
+        }
+        "mortal kombat sm" | "mortal kombat shaolin monks" => {
+            "Mortal Kombat: Shaolin Monks".to_string()
+        }
+        "sd vs raw 2011" | "svr 2011" | "smackdown vs raw 2011" => {
+            "WWE SmackDown vs. Raw 2011".to_string()
+        }
+        "grand theft auto - san andreas" | "gta san andreas" => {
+            "Grand Theft Auto: San Andreas".to_string()
+        }
+        "pac-man rally" | "pacman rally" => "Pac-Man World Rally".to_string(),
         _ => cleaned,
     }
 }
@@ -855,7 +875,7 @@ struct EmulatorSpec {
 const EMULATOR_SPECS: &[EmulatorSpec] = &[
     EmulatorSpec {
         name: "PCSX2",
-        console: "PS2",
+        console: "PlayStation 2",
         exe_names: &["pcsx2-qt.exe", "pcsx2.exe"],
         folder_hints: &["PCSX2", "PS2"],
     },
@@ -885,7 +905,7 @@ const EMULATOR_SPECS: &[EmulatorSpec] = &[
     },
     EmulatorSpec {
         name: "RPCS3",
-        console: "PS3",
+        console: "PlayStation 3",
         exe_names: &["rpcs3.exe"],
         folder_hints: &["RPCS3", "PS3"],
     },
@@ -1088,10 +1108,10 @@ fn infer_rom_console(path: &Path, ext: &str, emulators: &[DetectedEmulator]) -> 
         return "PSP";
     }
     if lower_path.contains("\\ps2") || lower_path.contains("pcsx2") {
-        return "PS2";
+        return "PlayStation 2";
     }
     if lower_path.contains("\\ps3") || lower_path.contains("rpcs3") {
-        return "PS3";
+        return "PlayStation 3";
     }
     if lower_path.contains("\\nds")
         || lower_path.contains("nintendo ds")
@@ -1124,8 +1144,8 @@ fn infer_rom_console(path: &Path, ext: &str, emulators: &[DetectedEmulator]) -> 
         "sfc" | "snes" => "SNES",
         "md" | "gen" => "Mega Drive",
         "iso" | "bin" | "cue" | "chd" => {
-            if emulators.iter().any(|e| e.console == "PS2") {
-                "PS2"
+            if emulators.iter().any(|e| e.console == "PlayStation 2") {
+                "PlayStation 2"
             } else if emulators.iter().any(|e| e.console == "PSP") {
                 "PSP"
             } else if emulators.iter().any(|e| e.console == "GameCube / Wii") {
@@ -1547,6 +1567,30 @@ mod tests {
         assert_eq!(
             clean_rom_name("God of War (USA) [SCUS-97399]"),
             "God of War"
+        );
+        assert_eq!(
+            normalize_game_name("Ben 10 POE"),
+            "Ben 10: Protector of Earth"
+        );
+        assert_eq!(
+            normalize_game_name("DBZ BT3 VL Final"),
+            "Dragon Ball Z: Budokai Tenkaichi 3"
+        );
+        assert_eq!(
+            normalize_game_name("Mortal Kombat SM"),
+            "Mortal Kombat: Shaolin Monks"
+        );
+        assert_eq!(
+            normalize_game_name("SD vs Raw 2011"),
+            "WWE SmackDown vs. Raw 2011"
+        );
+        assert_eq!(
+            normalize_game_name("Simpsons Hit & Run 0.1.6 WD"),
+            "The Simpsons: Hit & Run"
+        );
+        assert_eq!(
+            normalize_game_name("Pac-Man Rally"),
+            "Pac-Man World Rally"
         );
     }
 }
