@@ -137,15 +137,31 @@ const PLATFORM_LABELS: Record<string, string> = {
 };
 
 const CONSOLE_COLORS: Record<string, string> = {
+  'PlayStation 2': '#3b82f6',
   PS2: '#3b82f6',
   PSP: '#38bdf8',
   'Nintendo DS': '#f472b6',
   'Nintendo 3DS': '#fb7185',
   'GameCube / Wii': '#a855f7',
+  'PlayStation 3': '#6366f1',
   PS3: '#6366f1',
   'Nintendo Switch': '#ef4444',
   'Game Boy Advance': '#8b5cf6',
 };
+
+function platformDisplayLabel(game: Game): string {
+  if (game.is_emulated || game.platform === 'emulator') {
+    return (game.console || 'EMULADOR').toUpperCase();
+  }
+  return PLATFORM_LABELS[game.platform] || game.platform.toUpperCase();
+}
+
+function platformAccentColor(game: Game): string {
+  if (game.is_emulated || game.platform === 'emulator') {
+    return CONSOLE_COLORS[game.console || ''] || PLATFORM_COLORS.emulator;
+  }
+  return PLATFORM_COLORS[game.platform] || '#ffffff';
+}
 
 function matchesPlatformFilter(game: Game, activePlatform: string | null): boolean {
   if (!activePlatform) return true;
@@ -231,12 +247,18 @@ function Poster({ game, className }: { game: Game; className?: string }) {
 
   if (src && !imageError) {
     return (
-      <img
-        src={src}
-        alt={game.name}
-        onError={() => setImageError(true)}
-        className={`aspect-[2/3] w-full rounded object-cover shadow-lg ${className ?? ''}`}
-      />
+      <div
+        className={`relative aspect-[2/3] w-full overflow-hidden rounded bg-black/60 shadow-lg ${
+          className ?? ''
+        }`}
+      >
+        <img
+          src={src}
+          alt={game.name}
+          onError={() => setImageError(true)}
+          className="h-full w-full object-contain"
+        />
+      </div>
     );
   }
 
@@ -264,7 +286,7 @@ function Poster({ game, className }: { game: Game; className?: string }) {
       </div>
 
       <div className="font-mono text-[9px] font-semibold uppercase tracking-widest text-gray-200">
-        {PLATFORM_LABELS[game.platform] || game.platform}
+        {platformDisplayLabel(game)}
       </div>
     </div>
   );
@@ -1831,10 +1853,10 @@ export function App() {
                   >
                     <div className="flex items-center gap-2">
                       <span
-                        className="h-2 w-2 rounded-full"
+                        className={`h-2 w-2 rounded-full ${active ? 'ring-1 ring-black/40' : ''}`}
                         style={{ backgroundColor: platform.color }}
                       />
-                      <span className="text-gray-100">{platform.name}</span>
+                      <span className={active ? 'text-black' : 'text-gray-100'}>{platform.name}</span>
                     </div>
                     <span className={active ? 'text-black font-bold' : 'text-gray-400 font-mono text-[11px]'}>
                       {platform.count}
@@ -1863,7 +1885,7 @@ export function App() {
                         : 'text-gray-200 hover:bg-gray-800/80 hover:text-white font-medium'
                     }`}
                   >
-                    <span className="truncate text-gray-100">{saga.name}</span>
+                    <span className={`truncate ${active ? 'text-black' : 'text-gray-100'}`}>{saga.name}</span>
                     <span className={active ? 'text-black font-bold' : 'text-gray-400 font-mono text-[11px]'}>
                       {saga.games.length}
                     </span>
@@ -1945,35 +1967,41 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setView('catalog')}
-                  className={`flex items-center gap-2 rounded border px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider transition-colors ${
+                  title={lang === 'es' ? 'Catálogo' : 'Catalog'}
+                  aria-label={lang === 'es' ? 'Catálogo' : 'Catalog'}
+                  className={`flex items-center justify-center rounded border p-2 transition-colors ${
                     view === 'catalog'
                       ? 'border-neon-pink bg-neon-pink text-black'
-                      : 'border-gray-700 text-gray-400 hover:bg-gray-800'
+                      : 'border-gray-700 text-gray-400 hover:bg-gray-800 hover:text-white'
                   }`}
                 >
-                  <LayoutGrid className="h-4 w-4" /> Catálogo
+                  <LayoutGrid className="h-4 w-4" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setView('list')}
-                  className={`flex items-center gap-2 rounded border px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider transition-colors ${
+                  title={lang === 'es' ? 'Lista' : 'List'}
+                  aria-label={lang === 'es' ? 'Lista' : 'List'}
+                  className={`flex items-center justify-center rounded border p-2 transition-colors ${
                     view === 'list'
                       ? 'border-neon-cyan bg-neon-cyan text-black'
-                      : 'border-gray-700 text-gray-400 hover:bg-gray-800'
+                      : 'border-gray-700 text-gray-400 hover:bg-gray-800 hover:text-white'
                   }`}
                 >
-                  <ListIcon className="h-4 w-4" /> Lista
+                  <ListIcon className="h-4 w-4" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setView('sagas')}
-                  className={`flex items-center gap-2 rounded border px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider transition-colors ${
+                  title={lang === 'es' ? 'Sagas' : 'Sagas'}
+                  aria-label={lang === 'es' ? 'Sagas' : 'Sagas'}
+                  className={`flex items-center justify-center rounded border p-2 transition-colors ${
                     view === 'sagas'
                       ? 'border-neon-pink bg-neon-pink text-black'
-                      : 'border-gray-700 text-gray-400 hover:bg-gray-800'
+                      : 'border-gray-700 text-gray-400 hover:bg-gray-800 hover:text-white'
                   }`}
                 >
-                  <BookOpen className="h-4 w-4" /> Sagas
+                  <BookOpen className="h-4 w-4" />
                 </button>
               </div>
             </div>
@@ -1982,7 +2010,7 @@ export function App() {
             {view === 'catalog' ? (
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8">
                 {filteredGames.map((game) => {
-                  const accent = PLATFORM_COLORS[game.platform] || '#ffffff';
+                  const accent = platformAccentColor(game);
                   return (
                     <div
                       key={game.id}
@@ -2000,7 +2028,7 @@ export function App() {
                           </h3>
                           <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-gray-200">
                             <span style={{ color: accent }} className="font-semibold">
-                              {PLATFORM_LABELS[game.platform] || game.platform}
+                              {platformDisplayLabel(game)}
                             </span>
                             <span className="text-gray-300 font-medium">{game.release_year ?? '—'}</span>
                           </div>
@@ -2038,7 +2066,7 @@ export function App() {
               >
                 {({ index, style }) => {
                   const game = filteredGames[index];
-                  const accent = PLATFORM_COLORS[game.platform] || '#ffffff';
+                  const accent = platformAccentColor(game);
                   return (
                     <div style={style} className="pr-2">
                       <div className="atlas-card flex h-[120px] w-full items-center gap-4 p-3 text-left hover:border-neon-pink">
@@ -2048,8 +2076,7 @@ export function App() {
                         <div className="min-w-0 flex-1">
                           <h3 className="truncate text-base font-bold text-white">{game.name}</h3>
                           <p className="truncate font-mono text-[11px] text-gray-400">
-                            {PLATFORM_LABELS[game.platform] || game.platform.toUpperCase()} ·{' '}
-                            {game.saga || 'Otros'}
+                            {platformDisplayLabel(game)} · {game.saga || 'Otros'}
                           </p>
                           <div className="mt-2 flex flex-wrap items-center gap-2">
                             <span className="rounded border border-gray-700 px-2 py-0.5 font-mono text-[10px] text-gray-300">

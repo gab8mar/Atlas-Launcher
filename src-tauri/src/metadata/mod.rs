@@ -615,6 +615,8 @@ impl MetadataClient {
         #[derive(Deserialize)]
         struct SteamItem {
             id: u64,
+            #[serde(default)]
+            name: String,
         }
         #[derive(Deserialize)]
         struct SteamSearchResponse {
@@ -627,11 +629,15 @@ impl MetadataClient {
             .await
             .map_err(|e| format!("Respuesta inválida de Steam Store: {}", e))?;
 
-        let Some(first) = data.items.first() else {
+        let Some(matched) = data
+            .items
+            .iter()
+            .find(|item| steam_title_matches(target, &item.name))
+        else {
             return Ok(None);
         };
 
-        let appid = first.id;
+        let appid = matched.id;
         let cdn_600x900 = format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{}/library_600x900.jpg", appid);
         let cdn_header = format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{}/header.jpg", appid);
 
@@ -647,6 +653,92 @@ impl MetadataClient {
             banner_url: None,
             logo_url: None,
         }))
+    }
+
+    /// Busca carátulas oficiales en Wikipedia (útil para juegos de consola/PS2 y títulos fuera de Steam).
+    pub async fn search_wikipedia_cover(&self, game_name: &str) -> Result<Option<Artwork>, String> {
+        let cleaned = clean_game_title(game_name);
+        let target = if cleaned.is_empty() { game_name } else { &cleaned };
+        let search_term = format!("{} video game", target);
+        let url = format!(
+            "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch={}&gsrlimit=5&prop=pageimages&piprop=thumbnail&pithumbsize=600&format=json",
+            encode_segment(&search_term)
+        );
+
+        let response = self
+            .client
+            .get(&url)
+            .header(
+                "User-Agent",
+                "AtlasLauncher/1.0 (https://github.com/gab8mar/Atlas-Launcher)",
+            )
+            .send()
+            .await
+            .map_err(|e| format!("Error consultando Wikipedia: {}", e))?;
+
+        if !response.status().is_success() {
+            return Ok(None);
+        }
+
+        #[derive(Deserialize)]
+        struct WikiThumb {
+            source: String,
+        }
+        #[derive(Deserialize)]
+        struct WikiPage {
+            #[serde(default)]
+            title: String,
+            #[serde(default)]
+            index: Option<i64>,
+            #[serde(default)]
+            thumbnail: Option<WikiThumb>,
+        }
+        #[derive(Deserialize)]
+        struct WikiQuery {
+            #[serde(default)]
+            pages: std::collections::HashMap<String, WikiPage>,
+        }
+        #[derive(Deserialize)]
+        struct WikiResponse {
+            #[serde(default)]
+            query: Option<WikiQuery>,
+        }
+
+        let data: WikiResponse = response
+            .json()
+            .await
+            .map_err(|e| format!("Respuesta inválida de Wikipedia: {}", e))?;
+
+        let Some(query) = data.query else {
+            return Ok(None);
+        };
+
+        let mut pages: Vec<WikiPage> = query.pages.into_values().collect();
+        pages.sort_by_key(|p| p.index.unwrap_or(999));
+
+        let target_words = title_tokens(target);
+        for page in pages {
+            let Some(thumb) = page.thumbnail else {
+                continue;
+            };
+            if thumb.source.to_lowercase().contains(".svg") {
+                continue;
+            }
+            let page_words = title_tokens(&page.title);
+            let overlaps = target_words
+                .iter()
+                .filter(|w| w.len() > 2)
+                .any(|w| page_words.contains(w));
+            if overlaps || target_words.iter().all(|w| w.len() <= 2) {
+                return Ok(Some(Artwork {
+                    cover_url: Some(thumb.source),
+                    banner_url: None,
+                    logo_url: None,
+                }));
+            }
+        }
+
+        Ok(None)
     }
 
     /// Descarga una imagen y la convierte a WebP dentro de la caché de portadas.
@@ -702,6 +794,29 @@ impl MetadataClient {
     ) -> Result<PathBuf, String> {
         self.download_art(url, game_id, "cover").await
     }
+}
+
+/// Tokeniza un título en palabras alfanuméricas en minúsculas.
+fn title_tokens(title: &str) -> Vec<String> {
+    title
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_string())
+        .collect()
+}
+
+/// Evita falsos positivos en Steam Store (como "CONVERGENCE: A League of Legends Story"
+/// para "League of Legends", o "Skill Rally" para "Pac-Man World Rally").
+fn steam_title_matches(query: &str, candidate: &str) -> bool {
+    let q_words = title_tokens(query);
+    let c_words = title_tokens(candidate);
+    if q_words.is_empty() || c_words.is_empty() {
+        return false;
+    }
+
+    let all_present = q_words.iter().all(|w| c_words.contains(w));
+    all_present && c_words.len() <= q_words.len() + 1
 }
 
 /// Convierte los bytes de una imagen (PNG/JPEG/WebP) a WebP sin pérdida.
@@ -859,5 +974,19 @@ mod tests {
             normalize_igdb_cover(&with_url),
             Some("https://images.igdb.com/igdb/image/upload/t_cover_big_2x/abc.jpg".to_string())
         );
+    }
+
+    #[test]
+    fn validates_steam_store_title_matches() {
+        assert!(!steam_title_matches(
+            "League of Legends",
+            "CONVERGENCE: A League of Legends Story"
+        ));
+        assert!(!steam_title_matches("Pac-Man World Rally", "Skill Rally"));
+        assert!(steam_title_matches(
+            "Sea Dogs: City of Abandoned Ships",
+            "Sea Dogs: City of Abandoned Ships"
+        ));
+        assert!(steam_title_matches("Left 4 Dead 2", "Left 4 Dead 2"));
     }
 }
