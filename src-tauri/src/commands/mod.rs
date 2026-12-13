@@ -132,6 +132,19 @@ async fn enrich_game(
         }
     }
 
+    // Respaldo final para juegos de consola/PS2 o fuera de Steam: Wikipedia box art
+    if artwork.as_ref().and_then(|a| a.cover_url.as_ref()).is_none()
+        && info.as_ref().and_then(|m| m.cover_url.as_ref()).is_none()
+    {
+        if let Ok(Some(wiki_art)) = client.search_wikipedia_cover(name).await {
+            if artwork.is_none() {
+                artwork = Some(wiki_art);
+            } else if let Some(ref mut art) = artwork {
+                art.cover_url = wiki_art.cover_url;
+            }
+        }
+    }
+
     if info.is_none() && artwork.is_none() {
         return Err(if warnings.is_empty() {
             format!("Sin resultados para \"{}\"", name)
