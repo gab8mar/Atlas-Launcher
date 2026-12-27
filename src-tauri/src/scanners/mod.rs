@@ -607,11 +607,6 @@ foreach ($dir in $urlDirs) {
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
-                let work_dir = item
-                    .get("WorkDir")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
 
                 if name.is_empty() || target.is_empty() {
                     continue;
@@ -631,64 +626,25 @@ foreach ($dir in $urlDirs) {
                     continue;
                 }
 
-                let is_godot = is_godot_executable(&target_path);
-                if is_godot && is_godot_editor_shortcut(&name, arguments.as_deref()) {
-                    continue;
-                }
-
-                if !is_godot && !full_name.is_empty() {
+                if !full_name.is_empty() {
                     let lnk_path = PathBuf::from(&full_name);
                     if !lnk_path.starts_with(&vault) {
                         move_shortcut_to_vault(&lnk_path, &vault);
                     }
                 }
 
-                if is_godot {
-                    let project_dir =
-                        extract_godot_project_dir(arguments.as_deref(), work_dir.as_deref());
-                    let key = if let Some(ref dir) = project_dir {
-                        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
-                        format!("godot:{}", canonical.to_string_lossy().to_lowercase())
-                    } else {
-                        format!(
-                            "godot:{}|{}",
-                            target.to_lowercase(),
-                            arguments.as_deref().unwrap_or("").to_lowercase()
-                        )
-                    };
-                    if !seen.insert(key) {
-                        continue;
-                    }
-
-                    let (proj_name, proj_icon) = project_dir
-                        .as_deref()
-                        .map(read_godot_project_info)
-                        .unwrap_or((None, None));
-                    let display_name =
-                        proj_name.unwrap_or_else(|| normalize_game_name(&name));
-
-                    let mut game = DetectedGame::new(display_name, "custom");
-                    game.executable_path = Some(target);
-                    game.arguments = arguments;
-                    game.cover_path = proj_icon.map(|p| p.to_string_lossy().to_string());
-                    game.console = Some("PC".to_string());
-                    game.release_year =
-                        extract_release_year(&name).or_else(|| known_release_year(&game.name));
-                    games.push(game);
-                } else {
-                    let key = target.to_lowercase();
-                    if !seen.insert(key) {
-                        continue;
-                    }
-
-                    let mut game = DetectedGame::new(normalize_game_name(&name), "custom");
-                    game.executable_path = Some(target);
-                    game.arguments = arguments;
-                    game.console = Some("PC".to_string());
-                    game.release_year =
-                        extract_release_year(&name).or_else(|| known_release_year(&game.name));
-                    games.push(game);
+                let key = target.to_lowercase();
+                if !seen.insert(key) {
+                    continue;
                 }
+
+                let mut game = DetectedGame::new(normalize_game_name(&name), "custom");
+                game.executable_path = Some(target);
+                game.arguments = arguments;
+                game.console = Some("PC".to_string());
+                game.release_year =
+                    extract_release_year(&name).or_else(|| known_release_year(&game.name));
+                games.push(game);
             }
 
             // Absorber también accesos directos `.url` de juegos de Steam/Epic del escritorio
@@ -801,165 +757,6 @@ fn is_godot_executable(target: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn split_shortcut_args(input: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    let mut has_token = false;
-
-    for ch in input.chars() {
-        match ch {
-            '"' => {
-                in_quotes = !in_quotes;
-                has_token = true;
-            }
-            c if c.is_whitespace() && !in_quotes => {
-                if has_token {
-                    args.push(std::mem::take(&mut current));
-                    has_token = false;
-                }
-            }
-            c => {
-                current.push(c);
-                has_token = true;
-            }
-        }
-    }
-
-    if has_token {
-        args.push(current);
-    }
-
-    args
-}
-
-fn is_godot_editor_shortcut(name: &str, args: Option<&str>) -> bool {
-    let lower_name = name.to_lowercase();
-    if lower_name.contains("en godot")
-        || lower_name.contains("in godot")
-        || lower_name.contains("godot editor")
-    {
-        return true;
-    }
-
-    let Some(raw_args) = args.map(str::trim).filter(|s| !s.is_empty()) else {
-        return true;
-    };
-
-    split_shortcut_args(raw_args).iter().any(|token| {
-        matches!(
-            token.to_lowercase().as_str(),
-            "-e" | "--editor" | "-p" | "--project-manager"
-        )
-    })
-}
-
-fn extract_godot_project_dir(args: Option<&str>, work_dir: Option<&str>) -> Option<PathBuf> {
-    if let Some(raw_args) = args {
-        let tokens = split_shortcut_args(raw_args);
-        let mut i = 0;
-        while i < tokens.len() {
-            let candidate = if tokens[i].eq_ignore_ascii_case("--path") {
-                i += 1;
-                tokens.get(i).map(|s| s.as_str())
-            } else if let Some(rest) = tokens[i]
-                .strip_prefix("--path=")
-                .or_else(|| tokens[i].strip_prefix("--PATH="))
-            {
-                Some(rest)
-            } else {
-                None
-            };
-
-            if let Some(path_str) = candidate {
-                let dir = PathBuf::from(path_str.trim());
-                if dir.join("project.godot").is_file() {
-                    return Some(dir);
-                }
-            }
-            i += 1;
-        }
-    }
-
-    if let Some(wd) = work_dir {
-        let dir = PathBuf::from(wd.trim());
-        if dir.join("project.godot").is_file() {
-            return Some(dir);
-        }
-    }
-
-    None
-}
-
-fn read_godot_project_info(project_dir: &Path) -> (Option<String>, Option<PathBuf>) {
-    let Ok(content) = std::fs::read_to_string(project_dir.join("project.godot")) else {
-        return (None, None);
-    };
-
-    let mut project_name = None;
-    let mut icon_value = None;
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("config/name=") {
-            let val = rest.trim().trim_matches('"').trim();
-            if !val.is_empty() {
-                project_name = Some(val.to_string());
-            }
-        } else if let Some(rest) = trimmed.strip_prefix("config/icon=") {
-            let val = rest.trim().trim_matches('"').trim();
-            if !val.is_empty() {
-                icon_value = Some(val.to_string());
-            }
-        }
-    }
-
-    let is_raster_image = |p: &Path| {
-        p.is_file()
-            && p.extension()
-                .map(|e| {
-                    matches!(
-                        e.to_string_lossy().to_lowercase().as_str(),
-                        "png" | "jpg" | "jpeg" | "webp"
-                    )
-                })
-                .unwrap_or(false)
-    };
-
-    let mut resolved_icon = None;
-    if let Some(raw_icon) = icon_value {
-        let candidate = if let Some(rel) = raw_icon.strip_prefix("res://") {
-            project_dir.join(rel.replace('/', "\\"))
-        } else {
-            PathBuf::from(raw_icon)
-        };
-
-        if is_raster_image(&candidate) {
-            resolved_icon = Some(candidate);
-        } else if let Some(parent) = candidate.parent() {
-            for fallback_name in ["icon.png", "game_icon.png"] {
-                let fb = parent.join(fallback_name);
-                if is_raster_image(&fb) {
-                    resolved_icon = Some(fb);
-                    break;
-                }
-            }
-        }
-    }
-
-    if resolved_icon.is_none() {
-        for fallback_name in ["icon.png", "game_icon.png"] {
-            let fb = project_dir.join(fallback_name);
-            if is_raster_image(&fb) {
-                resolved_icon = Some(fb);
-                break;
-            }
-        }
-    }
-
-    (project_name, resolved_icon)
-}
-
 /// Extrae un año de lanzamiento (1970..=2030) entre paréntesis, p. ej. `Titulo (2004)`.
 fn extract_release_year(raw: &str) -> Option<i32> {
     let mut rest = raw;
@@ -1069,15 +866,21 @@ fn is_non_game_shortcut(name: &str, target: &Path) -> bool {
         "retroarch", "dolphin", "rpcs3", "ryujinx", "mgba", "dosbox", "atlas launcher",
         "atlas-launcher", "cliente de riot", "riot client", "riotclientservices",
         "riotclientux", "epicgameslauncher", "gog galaxy", "ea desktop",
-        "ubisoft connect", "battle.net",
+        "ubisoft connect", "battle.net", "voxboost",
     ];
     const CONTAINS: &[&str] = &[
         "uninstall", "desinstalar", "readme", "servidor", "escritorio remoto",
         "chrome remote", "vpn", "webcam", "driver", "actualiz", "update", "audacity",
         "gimp", "riot client", "cliente de riot", "riotclient", "crashhandler",
         "crash_reporter", "crashreporter", "bugsplat", "errorhandler", "unitycrashhandler",
-        "crashpad", "dxsetup", "vcredist", "vc_redist", "redist", "unitycrash",
+        "crashpad", "dxsetup", "vcredist", "vc_redist", "redist", "unitycrash", "voxboost",
     ];
+
+    // Los proyectos en desarrollo lanzados mediante el ejecutable del motor Godot
+    // no deben absorberse del escritorio ni añadirse al launcher hasta que se exporten.
+    if is_godot_executable(target) {
+        return true;
+    }
 
     let lower_name = name.to_lowercase();
     let stem = target
@@ -1627,6 +1430,7 @@ impl DiskGameScanner {
             "iriun webcam",
             "scrcpy-win64-v3.1",
             "stickman project",
+            "voxboost",
             "zapfast",
         ];
         SKIP.iter().any(|s| name_lower == *s) || name_lower.starts_with('.')
@@ -2056,15 +1860,22 @@ mod tests {
     }
 
     #[test]
-    fn detects_godot_editor_shortcuts() {
-        assert!(is_godot_editor_shortcut(
-            "Abrir Zommunity en Godot",
-            Some("-e --path \"E:\\Zommunity\"")
+    fn excludes_voxboost_and_godot_engine_shortcuts() {
+        assert!(is_non_game_shortcut(
+            "VoxBoost",
+            Path::new("E:\\VoxBoost\\voxboost.exe")
         ));
-        assert!(is_godot_editor_shortcut("Godot", None));
-        assert!(!is_godot_editor_shortcut(
+        assert!(is_non_game_shortcut(
             "Jugar Zommunity",
-            Some("--path \"E:\\Zommunity\"")
+            Path::new("E:\\portable\\godot\\Godot_v4.7.2-stable_win64.exe")
+        ));
+        assert!(is_non_game_shortcut(
+            "Abrir Zommunity en Godot",
+            Path::new("E:\\portable\\godot\\Godot_v4.7.2-stable_win64.exe")
+        ));
+        assert!(is_non_game_shortcut(
+            "Jugar SWM",
+            Path::new("E:\\Descargas\\Godot_v4.8-stable_win64.exe")
         ));
     }
 }
