@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-const USER_AGENT: &str = "Atlas-Launcher-Metadata";
+const USER_AGENT: &str = "AtlasLauncher/1.0 (https://github.com/gab8mar/Atlas-Launcher)";
 const IGDB_TOKEN_URL: &str = "https://id.twitch.tv/oauth2/token";
 const IGDB_GAMES_URL: &str = "https://api.igdb.com/v4/games";
 const STEAMGRIDDB_BASE: &str = "https://www.steamgriddb.com/api/v2";
@@ -242,6 +242,68 @@ pub fn clean_game_title(raw: &str) -> String {
         }
     }
 
+    // Truncar en tokens de versión precedidos por espacio, `-` o `_` donde `v`/`V` va seguida de un dígito
+    // (ej. " v23 07 2018-PiviGames blog" -> "", preservando "GTA V" o "vs.")
+    let chars: Vec<(usize, char)> = cleaned.char_indices().collect();
+    for i in 1..chars.len().saturating_sub(1) {
+        let (sep_idx, prev_ch) = chars[i - 1];
+        let (_, cur_ch) = chars[i];
+        let (_, next_ch) = chars[i + 1];
+        if (prev_ch.is_whitespace() || prev_ch == '-' || prev_ch == '_')
+            && matches!(cur_ch, 'v' | 'V')
+            && next_ch.is_ascii_digit()
+        {
+            cleaned.truncate(sep_idx);
+            break;
+        }
+    }
+
+    // Quitar sufijos comunes de sitios/repacks
+    const RELEASE_SUFFIXES: &[&str] = &[
+        "-pivigames.blog",
+        "pivigames.blog",
+        "-pivigames",
+        "pivigames blog",
+        "pivigames",
+        "-elamigos",
+        "elamigos",
+        "-fitgirl",
+        "fitgirl repack",
+        "fitgirl",
+        "-dodi",
+        "dodi repack",
+        "dodi",
+        "-codex",
+        "-skidrow",
+        "-plaza",
+        "-razor1911",
+        "-gog",
+        "-goldberg",
+        "-tenoke",
+        "-rune",
+        "-flt",
+        "-empress",
+    ];
+    loop {
+        let trimmed_len = cleaned
+            .trim_end_matches(|c: char| c.is_whitespace() || c == '-' || c == '_')
+            .len();
+        cleaned.truncate(trimmed_len);
+        let lower_trimmed = cleaned.to_ascii_lowercase();
+        let mut stripped = false;
+        for suffix in RELEASE_SUFFIXES {
+            if lower_trimmed.ends_with(suffix) && cleaned.len() > suffix.len() {
+                let new_len = cleaned.len() - suffix.len();
+                cleaned.truncate(new_len);
+                stripped = true;
+                break;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+
     // Reemplazar guiones bajos o puntos continuos por espacios
     let replaced: String = cleaned
         .chars()
@@ -333,6 +395,7 @@ impl MetadataClient {
         self.credentials.has_steamgriddb()
     }
 
+    #[allow(dead_code)]
     pub fn is_configured(&self) -> bool {
         self.credentials.is_configured()
     }
@@ -406,7 +469,11 @@ impl MetadataClient {
     }
 
     /// Busca un juego en IGDB y devuelve sus metadatos.
-    pub async fn search_igdb(&self, query: &str) -> Result<Option<GameMetadata>, String> {
+    pub async fn search_igdb(
+        &self,
+        query: &str,
+        release_year: Option<i32>,
+    ) -> Result<Option<GameMetadata>, String> {
         let cleaned_query = clean_game_title(query);
         let target_query = if cleaned_query.is_empty() { query } else { &cleaned_query };
         if !self.has_igdb() || target_query.trim().is_empty() {
@@ -418,7 +485,7 @@ impl MetadataClient {
 
         let escaped = target_query.replace('\\', "\\\\").replace('"', "\\\"");
         let body = format!(
-            "search \"{}\"; fields name,first_release_date,cover.url,cover.image_id,genres.name,platforms.name,total_rating; limit 3;",
+            "search \"{}\"; fields name,first_release_date,cover.url,cover.image_id,genres.name,platforms.name,total_rating; limit 10;",
             escaped
         );
 
@@ -448,11 +515,11 @@ impl MetadataClient {
         let games: Vec<IgdbGame> = serde_json::from_str(&raw_json)
             .map_err(|e| format!("Respuesta de IGDB inválida: {}", e))?;
 
-        let Some(game) = games.into_iter().next() else {
+        let Some(game) = pick_best_igdb_game(games, target_query, release_year) else {
             return Ok(None);
         };
 
-        let release_year = game.first_release_date.and_then(|timestamp| {
+        let igdb_year = game.first_release_date.and_then(|timestamp| {
             chrono::DateTime::from_timestamp(timestamp, 0)
                 .map(|date| chrono::Datelike::year(&date))
         });
@@ -464,7 +531,7 @@ impl MetadataClient {
             external_id: Some(game.id.to_string()),
             source: "igdb".to_string(),
             name: game.name,
-            release_year,
+            release_year: igdb_year,
             console,
             developer: None,
             publisher: None,
@@ -478,7 +545,11 @@ impl MetadataClient {
     }
 
     /// Busca carátula, banner y logo en SteamGridDB.
-    pub async fn search_steamgriddb(&self, game_name: &str) -> Result<Option<Artwork>, String> {
+    pub async fn search_steamgriddb(
+        &self,
+        game_name: &str,
+        release_year: Option<i32>,
+    ) -> Result<Option<Artwork>, String> {
         let cleaned_name = clean_game_title(game_name);
         let target_name = if cleaned_name.is_empty() { game_name } else { &cleaned_name };
         if !self.has_steamgriddb() || target_name.trim().is_empty() {
@@ -500,16 +571,15 @@ impl MetadataClient {
 
         let candidates = results.data.unwrap_or_default();
         let wanted = target_name.trim();
-        let raw_wanted = game_name.trim();
         let game = candidates
             .iter()
-            .find(|candidate| {
-                candidate
-                    .name
-                    .as_deref()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(wanted) || name.eq_ignore_ascii_case(raw_wanted))
+            .filter_map(|candidate| {
+                let cname = candidate.name.as_deref()?;
+                let score = score_title_candidate(wanted, release_year, cname, None)?;
+                Some((score, candidate))
             })
-            .or_else(|| candidates.first());
+            .max_by_key(|(score, _)| *score)
+            .map(|(_, candidate)| candidate);
 
         let Some(game) = game else {
             return Ok(None);
@@ -592,7 +662,7 @@ impl MetadataClient {
             .map_err(|e| format!("Respuesta de SteamGridDB inválida: {}", e))
     }
 
-    pub async fn search_steam_store(&self, game_name: &str) -> Result<Option<Artwork>, String> {
+    async fn find_steam_store_appid(&self, game_name: &str) -> Result<Option<u64>, String> {
         let cleaned = clean_game_title(game_name);
         let target = if cleaned.is_empty() { game_name } else { &cleaned };
         let url = format!(
@@ -629,40 +699,66 @@ impl MetadataClient {
             .await
             .map_err(|e| format!("Respuesta inválida de Steam Store: {}", e))?;
 
-        let Some(matched) = data
+        Ok(data
             .items
             .iter()
             .find(|item| steam_title_matches(target, &item.name))
-        else {
+            .map(|item| item.id))
+    }
+
+    pub async fn search_steam_store(
+        &self,
+        game_name: &str,
+        _release_year: Option<i32>,
+    ) -> Result<Option<Artwork>, String> {
+        let Some(appid) = self.find_steam_store_appid(game_name).await? else {
             return Ok(None);
         };
 
-        let appid = matched.id;
-        let cdn_600x900 = format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{}/library_600x900.jpg", appid);
-        let cdn_header = format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{}/header.jpg", appid);
+        let cdn_600x900 = format!(
+            "https://cdn.cloudflare.steamstatic.com/steam/apps/{}/library_600x900.jpg",
+            appid
+        );
 
+        // Solo devolver carátula vertical (600x900) para evitar banners horizontales con franjas negras.
         let test_resp = self.client.head(&cdn_600x900).send().await;
-        let cover_url = if test_resp.is_ok_and(|r| r.status().is_success()) {
-            Some(cdn_600x900)
+        if test_resp.is_ok_and(|r| r.status().is_success()) {
+            Ok(Some(Artwork {
+                cover_url: Some(cdn_600x900),
+                banner_url: None,
+                logo_url: None,
+            }))
         } else {
-            Some(cdn_header)
-        };
-
-        Ok(Some(Artwork {
-            cover_url,
-            banner_url: None,
-            logo_url: None,
-        }))
+            Ok(None)
+        }
     }
 
-    /// Busca carátulas oficiales en Wikipedia (útil para juegos de consola/PS2 y títulos fuera de Steam).
-    pub async fn search_wikipedia_cover(&self, game_name: &str) -> Result<Option<Artwork>, String> {
-        let cleaned = clean_game_title(game_name);
-        let target = if cleaned.is_empty() { game_name } else { &cleaned };
-        let search_term = format!("{} video game", target);
+    /// Respaldo de último recurso: banner de Steam Store (`header.jpg`) cuando no existe portada vertical en ninguna fuente.
+    pub async fn search_steam_store_header(&self, game_name: &str) -> Result<Option<Artwork>, String> {
+        let Some(appid) = self.find_steam_store_appid(game_name).await? else {
+            return Ok(None);
+        };
+
+        let cdn_header = format!(
+            "https://cdn.cloudflare.steamstatic.com/steam/apps/{}/header.jpg",
+            appid
+        );
+        let test_resp = self.client.head(&cdn_header).send().await;
+        if test_resp.is_ok_and(|r| r.status().is_success()) {
+            Ok(Some(Artwork {
+                cover_url: Some(cdn_header),
+                banner_url: None,
+                logo_url: None,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn query_wikipedia(&self, search_term: &str) -> Result<Vec<WikiPage>, String> {
         let url = format!(
-            "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch={}&gsrlimit=5&prop=pageimages&piprop=thumbnail&pithumbsize=600&pilicense=any&format=json",
-            encode_segment(&search_term)
+            "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch={}&gsrlimit=8&prop=pageimages&piprop=thumbnail&pithumbsize=600&pilicense=any&format=json",
+            encode_segment(search_term)
         );
 
         let response = self
@@ -677,31 +773,7 @@ impl MetadataClient {
             .map_err(|e| format!("Error consultando Wikipedia: {}", e))?;
 
         if !response.status().is_success() {
-            return Ok(None);
-        }
-
-        #[derive(Deserialize)]
-        struct WikiThumb {
-            source: String,
-        }
-        #[derive(Deserialize)]
-        struct WikiPage {
-            #[serde(default)]
-            title: String,
-            #[serde(default)]
-            index: Option<i64>,
-            #[serde(default)]
-            thumbnail: Option<WikiThumb>,
-        }
-        #[derive(Deserialize)]
-        struct WikiQuery {
-            #[serde(default)]
-            pages: std::collections::HashMap<String, WikiPage>,
-        }
-        #[derive(Deserialize)]
-        struct WikiResponse {
-            #[serde(default)]
-            query: Option<WikiQuery>,
+            return Ok(Vec::new());
         }
 
         let data: WikiResponse = response
@@ -710,28 +782,53 @@ impl MetadataClient {
             .map_err(|e| format!("Respuesta inválida de Wikipedia: {}", e))?;
 
         let Some(query) = data.query else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
 
         let mut pages: Vec<WikiPage> = query.pages.into_values().collect();
         pages.sort_by_key(|p| p.index.unwrap_or(999));
+        Ok(pages)
+    }
 
-        let target_words = title_tokens(target);
-        for page in pages {
-            let Some(thumb) = page.thumbnail else {
-                continue;
-            };
-            if thumb.source.to_lowercase().contains(".svg") {
-                continue;
+    /// Busca carátulas oficiales en Wikipedia (útil para juegos de consola/PS2 y títulos fuera de Steam).
+    pub async fn search_wikipedia_cover(
+        &self,
+        game_name: &str,
+        release_year: Option<i32>,
+    ) -> Result<Option<Artwork>, String> {
+        let cleaned = clean_game_title(game_name);
+        let target = if cleaned.is_empty() { game_name } else { &cleaned };
+
+        let mut search_queries = Vec::new();
+        if let Some(year) = release_year {
+            let year_str = year.to_string();
+            if !target.contains(&year_str) {
+                search_queries.push(format!("{} {} video game", target, year));
             }
-            let page_words = title_tokens(&page.title);
-            let overlaps = target_words
-                .iter()
-                .filter(|w| w.len() > 2)
-                .any(|w| page_words.contains(w));
-            if overlaps || target_words.iter().all(|w| w.len() <= 2) {
+        }
+        search_queries.push(format!("{} video game", target));
+
+        for search_term in search_queries {
+            let pages = self.query_wikipedia(&search_term).await?;
+            let best = pages
+                .into_iter()
+                .filter_map(|page| {
+                    let thumb = page.thumbnail?;
+                    let idx = page.index.unwrap_or(99);
+                    let score = score_wikipedia_candidate(
+                        target,
+                        release_year,
+                        &page.title,
+                        &thumb,
+                        idx,
+                    )?;
+                    Some((score, thumb.source))
+                })
+                .max_by_key(|(score, _)| *score);
+
+            if let Some((_, cover_url)) = best {
                 return Ok(Some(Artwork {
-                    cover_url: Some(thumb.source),
+                    cover_url: Some(cover_url),
                     banner_url: None,
                     logo_url: None,
                 }));
@@ -748,24 +845,36 @@ impl MetadataClient {
         game_id: i64,
         kind: &str,
     ) -> Result<PathBuf, String> {
-        let response = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| format!("No se pudo descargar la imagen: {}", e))?;
+        let mut last_error = String::new();
+        let mut bytes_opt = None;
 
-        if !response.status().is_success() {
-            return Err(format!(
-                "La descarga de la imagen falló (HTTP {})",
-                response.status().as_u16()
-            ));
+        for attempt in 1..=3 {
+            let response = self
+                .client
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| format!("No se pudo descargar la imagen: {}", e))?;
+
+            let status = response.status();
+            if status.is_success() {
+                let bytes = response
+                    .bytes()
+                    .await
+                    .map_err(|e| format!("No se pudo leer la imagen: {}", e))?;
+                bytes_opt = Some(bytes);
+                break;
+            }
+
+            last_error = format!("La descarga de la imagen falló (HTTP {})", status.as_u16());
+            if (status.as_u16() == 429 || status.is_server_error()) && attempt < 3 {
+                tokio::time::sleep(Duration::from_millis(1500 * attempt as u64)).await;
+                continue;
+            }
+            return Err(last_error);
         }
 
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|e| format!("No se pudo leer la imagen: {}", e))?;
+        let bytes = bytes_opt.ok_or(last_error)?;
 
         std::fs::create_dir_all(&self.cache_dir)
             .map_err(|e| format!("No se pudo crear la carpeta de portadas: {}", e))?;
@@ -796,27 +905,284 @@ impl MetadataClient {
     }
 }
 
-/// Tokeniza un título en palabras alfanuméricas en minúsculas.
+/// Tokeniza un título en palabras alfanuméricas en minúsculas (normalizando apóstrofos y números romanos básicos).
 fn title_tokens(title: &str) -> Vec<String> {
     title
         .to_lowercase()
+        .replace(['\'', '’'], "")
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(|w| w.to_string())
+        .map(|w| match w {
+            "ii" => "2".to_string(),
+            "iii" => "3".to_string(),
+            "iv" => "4".to_string(),
+            _ => w.to_string(),
+        })
         .collect()
 }
 
+fn is_numeric_token(token: &str) -> bool {
+    !token.is_empty() && token.chars().all(|c| c.is_ascii_digit())
+}
+
+fn distinctive_tokens(title: &str) -> Vec<String> {
+    const STOP: &[&str] = &["the", "of", "and", "vs", "a", "an", "in", "on", "to", "for"];
+    title_tokens(title)
+        .into_iter()
+        .filter(|w| !STOP.contains(&w.as_str()) && (w.len() > 2 || is_numeric_token(w)))
+        .collect()
+}
+
+fn strip_trailing_parens(title: &str) -> (String, Option<i32>) {
+    let mut extracted_year = None;
+    let mut rest = title;
+    while let Some(open) = rest.find('(') {
+        let after = &rest[open + 1..];
+        if let Some(close) = after.find(')') {
+            let inner = &after[..close];
+            for token in inner.split(|c: char| !c.is_ascii_digit()) {
+                if token.len() == 4 {
+                    if let Ok(y) = token.parse::<i32>() {
+                        if (1970..=2030).contains(&y) {
+                            extracted_year = Some(y);
+                        }
+                    }
+                }
+            }
+            rest = &after[close + 1..];
+        } else {
+            break;
+        }
+    }
+
+    let stripped = if let Some(idx) = title.rfind('(') {
+        if title.trim_end().ends_with(')') && idx > 0 {
+            title[..idx].trim().to_string()
+        } else {
+            title.trim().to_string()
+        }
+    } else {
+        title.trim().to_string()
+    };
+
+    (stripped, extracted_year)
+}
+
+fn score_title_candidate(
+    query: &str,
+    release_year: Option<i32>,
+    candidate_title: &str,
+    candidate_year: Option<i32>,
+) -> Option<i32> {
+    let (clean_cand, parens_year) = strip_trailing_parens(candidate_title);
+    let eff_cand_year = candidate_year.or(parens_year);
+
+    if let (Some(qy), Some(cy)) = (release_year, eff_cand_year) {
+        if (qy - cy).abs() > 1 {
+            return None;
+        }
+    }
+
+    let q_all = title_tokens(query);
+    let c_all = title_tokens(&clean_cand);
+    if q_all.is_empty() || c_all.is_empty() {
+        return None;
+    }
+
+    let q_dist = distinctive_tokens(query);
+    let c_dist = distinctive_tokens(&clean_cand);
+    let q_check = if q_dist.is_empty() { &q_all } else { &q_dist };
+    let c_check = if c_dist.is_empty() { &c_all } else { &c_dist };
+
+    // Todos los tokens numéricos (secuelas o años en título) deben coincidir exactamente
+    for num in q_check.iter().filter(|t| is_numeric_token(t)) {
+        if !c_check.contains(num) {
+            return None;
+        }
+    }
+    for num in c_check.iter().filter(|t| is_numeric_token(t)) {
+        if !q_check.contains(num) {
+            let matches_release_year = release_year.is_some_and(|y| y.to_string() == *num);
+            if !matches_release_year {
+                return None;
+            }
+        }
+    }
+
+    let matched = q_check.iter().filter(|t| c_check.contains(t)).count();
+    if matched == 0 || matched * 100 < q_check.len() * 65 {
+        return None;
+    }
+
+    let mut score = 0i32;
+    if q_all == c_all {
+        score += 120;
+    }
+    if matched == q_check.len() {
+        score += 50;
+    } else {
+        score += ((matched * 40) / q_check.len()) as i32;
+    }
+
+    let extra = c_check.iter().filter(|t| !q_check.contains(t)).count() as i32;
+    score -= extra * 15;
+
+    if let (Some(qy), Some(cy)) = (release_year, eff_cand_year) {
+        if qy == cy {
+            score += 40;
+        } else if (qy - cy).abs() == 1 {
+            score += 20;
+        }
+    }
+
+    Some(score)
+}
+
+fn pick_best_igdb_game(
+    games: Vec<IgdbGame>,
+    target_query: &str,
+    release_year: Option<i32>,
+) -> Option<IgdbGame> {
+    games
+        .into_iter()
+        .filter_map(|game| {
+            let cy = game.first_release_date.and_then(|ts| {
+                chrono::DateTime::from_timestamp(ts, 0).map(|d| chrono::Datelike::year(&d))
+            });
+            let mut score = score_title_candidate(target_query, release_year, &game.name, cy)?;
+            if game.cover.is_some() {
+                score += 15;
+            }
+            Some((score, game))
+        })
+        .max_by_key(|(score, _)| *score)
+        .map(|(_, game)| game)
+}
+
+fn score_wikipedia_candidate(
+    query: &str,
+    release_year: Option<i32>,
+    page_title: &str,
+    thumb: &WikiThumb,
+    search_index: i64,
+) -> Option<i32> {
+    let source_lower = thumb.source.to_lowercase();
+    if source_lower.contains(".svg") {
+        return None;
+    }
+
+    let mut score = score_title_candidate(query, release_year, page_title, None)?;
+
+    if source_lower.contains("logo") {
+        score -= 50;
+    }
+
+    if let (Some(w), Some(h)) = (thumb.width, thumb.height) {
+        if h >= w {
+            score += 30;
+        } else if (w as f32) <= (h as f32) * 1.15 {
+            score += 10;
+        } else if (w as f32) > (h as f32) * 1.25 {
+            score -= 40;
+        }
+    }
+
+    score -= (search_index as i32).clamp(0, 10) * 3;
+
+    if score >= 30 {
+        Some(score)
+    } else {
+        None
+    }
+}
+
+/// Carátulas verticales verificadas para títulos populares sin portada vertical en Wikipedia/Steam.
+pub fn known_portrait_cover(game_name: &str) -> Option<&'static str> {
+    match game_name.trim().to_lowercase().as_str() {
+        "dragon age origins" | "dragon age: origins" => Some(
+            "https://upload.wikimedia.org/wikipedia/en/8/89/Dragon_Age_Origins_cover.png",
+        ),
+        "league of legends" => Some("https://static-cdn.jtvnw.net/ttv-boxart/21779-600x800.jpg"),
+        "roblox" => Some("https://static-cdn.jtvnw.net/ttv-boxart/23020-600x800.jpg"),
+        "dragon ball z: budokai tenkaichi 3" => Some(
+            "https://raw.githubusercontent.com/libretro-thumbnails/Sony_-_PlayStation_2/master/Named_Boxarts/Dragon%20Ball%20Z%20-%20Budokai%20Tenkaichi%203%20(USA)%20(En,Ja).png",
+        ),
+        _ => None,
+    }
+}
+
 /// Evita falsos positivos en Steam Store (como "CONVERGENCE: A League of Legends Story"
-/// para "League of Legends", o "Skill Rally" para "Pac-Man World Rally").
+/// para "League of Legends", "Football Manager 2023 In-Game Editor", o "Skill Rally").
 fn steam_title_matches(query: &str, candidate: &str) -> bool {
+    let q_lower = query.to_lowercase();
+    let c_lower = candidate.to_lowercase();
+
+    const NON_GAME_TERMS: &[&str] = &[
+        "in-game editor",
+        "editor",
+        "soundtrack",
+        "ost",
+        "dlc",
+        "demo",
+        "season pass",
+        "bonus",
+        "pack",
+        "sdk",
+        "dedicated server",
+        "server",
+    ];
+    for term in NON_GAME_TERMS {
+        if c_lower.contains(term) && !q_lower.contains(term) {
+            return false;
+        }
+    }
+
     let q_words = title_tokens(query);
     let c_words = title_tokens(candidate);
     if q_words.is_empty() || c_words.is_empty() {
         return false;
     }
 
+    for num in q_words.iter().filter(|w| is_numeric_token(w)) {
+        if !c_words.contains(num) {
+            return false;
+        }
+    }
+    for num in c_words.iter().filter(|w| is_numeric_token(w)) {
+        if !q_words.contains(num) {
+            return false;
+        }
+    }
+
     let all_present = q_words.iter().all(|w| c_words.contains(w));
     all_present && c_words.len() <= q_words.len() + 1
+}
+
+/// Convierte e importa una imagen local (PNG/JPEG/WebP) a WebP dentro de la caché de portadas.
+pub fn import_local_cover(
+    source: &std::path::Path,
+    cache_dir: &std::path::Path,
+    file_stem: &str,
+) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(source)
+        .map_err(|e| format!("No se pudo leer la imagen local {:?}: {}", source, e))?;
+
+    std::fs::create_dir_all(cache_dir)
+        .map_err(|e| format!("No se pudo crear la carpeta de portadas: {}", e))?;
+
+    let safe_stem: String = file_stem
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let safe_stem = if safe_stem.is_empty() {
+        "local".to_string()
+    } else {
+        safe_stem
+    };
+
+    let file_path = cache_dir.join(format!("{}-cover.webp", safe_stem));
+    write_webp(&bytes, &file_path)?;
+    Ok(file_path)
 }
 
 /// Convierte los bytes de una imagen (PNG/JPEG/WebP) a WebP sin pérdida.
@@ -887,6 +1253,37 @@ struct SgdbAsset {
     url: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct WikiThumb {
+    source: String,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WikiPage {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    index: Option<i64>,
+    #[serde(default)]
+    thumbnail: Option<WikiThumb>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WikiQuery {
+    #[serde(default)]
+    pages: std::collections::HashMap<String, WikiPage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WikiResponse {
+    #[serde(default)]
+    query: Option<WikiQuery>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -942,6 +1339,10 @@ mod tests {
         assert_eq!(clean_game_title("Hollow Knight - Acceso directo"), "Hollow Knight");
         assert_eq!(clean_game_title("Cyberpunk 2077 [FitGirl Repack]"), "Cyberpunk 2077");
         assert_eq!(clean_game_title("The_Witcher_3_Wild_Hunt.exe"), "The Witcher 3 Wild Hunt");
+        assert_eq!(
+            clean_game_title("Death Road to Canada v23 07 2018-PiviGames blog"),
+            "Death Road to Canada"
+        );
     }
 
     #[test]
@@ -982,11 +1383,87 @@ mod tests {
             "League of Legends",
             "CONVERGENCE: A League of Legends Story"
         ));
+        assert!(!steam_title_matches(
+            "Football Manager 2023",
+            "Football Manager 2023 In-Game Editor"
+        ));
         assert!(!steam_title_matches("Pac-Man World Rally", "Skill Rally"));
         assert!(steam_title_matches(
             "Sea Dogs: City of Abandoned Ships",
             "Sea Dogs: City of Abandoned Ships"
         ));
         assert!(steam_title_matches("Left 4 Dead 2", "Left 4 Dead 2"));
+    }
+
+    #[test]
+    fn scores_wikipedia_candidates_accurately() {
+        let portrait = WikiThumb {
+            source: "https://upload.wikimedia.org/wikipedia/en/a/ab/cover.jpg".to_string(),
+            width: Some(250),
+            height: Some(350),
+        };
+
+        assert!(score_wikipedia_candidate(
+            "Grand Theft Auto: San Andreas",
+            Some(2004),
+            "Grand Theft Auto (video game)",
+            &portrait,
+            0
+        )
+        .is_none());
+
+        assert!(score_wikipedia_candidate(
+            "Grand Theft Auto: San Andreas",
+            Some(2004),
+            "Grand Theft Auto: San Andreas",
+            &portrait,
+            1
+        )
+        .is_some());
+
+        assert!(score_wikipedia_candidate(
+            "WWE SmackDown vs. Raw 2011",
+            Some(2010),
+            "WWE SmackDown vs. Raw 2010",
+            &portrait,
+            0
+        )
+        .is_none());
+
+        assert!(score_wikipedia_candidate(
+            "WWE SmackDown vs. Raw 2011",
+            Some(2010),
+            "WWE SmackDown vs. Raw 2011",
+            &portrait,
+            1
+        )
+        .is_some());
+
+        assert!(score_wikipedia_candidate(
+            "Dragon Ball Z: Budokai Tenkaichi 3",
+            Some(2007),
+            "Dragon Ball Z: Budokai (video game)",
+            &portrait,
+            0
+        )
+        .is_none());
+
+        assert!(score_wikipedia_candidate(
+            "Dragon Ball Z: Budokai Tenkaichi 3",
+            Some(2007),
+            "Dragon Ball Z: Budokai Tenkaichi 3",
+            &portrait,
+            1
+        )
+        .is_some());
+
+        assert!(score_wikipedia_candidate(
+            "League of Legends",
+            Some(2009),
+            "Jinx (League of Legends)",
+            &portrait,
+            1
+        )
+        .is_none());
     }
 }

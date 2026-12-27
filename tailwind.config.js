@@ -8,19 +8,19 @@ export default {
     extend: {
       colors: {
         atlas: {
-          dark: '#0a0a0f',
-          panel: '#14141e',
-          card: '#1e1e30',
-          neonPink: '#ff0055',
-          neonCyan: '#00ffff',
-          neonGreen: '#00ff44',
-          neonYellow: '#ffcc00',
+          dark: '#000000',
+          panel: '#070709',
+          card: '#0c0c0f',
+          neonPink: '#4fb3bf',
+          neonCyan: '#4fb3bf',
+          neonGreen: '#5ec29b',
+          neonYellow: '#d4b35f',
         },
         neon: {
-          pink: '#ff0055',
-          cyan: '#00ffff',
-          green: '#00ff44',
-          yellow: '#ffcc00',
+          pink: '#4fb3bf',
+          cyan: '#4fb3bf',
+          green: '#5ec29b',
+          yellow: '#d4b35f',
         }
       },
       fontFamily: {
@@ -32,8 +32,8 @@ export default {
       },
       keyframes: {
         'pulse-neon': {
-          '0%, 100%': { boxShadow: '0 0 5px #ff0055, 0 0 10px #ff0055' },
-          '50%': { boxShadow: '0 0 20px #ff0055, 0 0 30px #ff0055' },
+          '0%, 100%': { boxShadow: '0 0 5px rgba(79, 179, 191, 0.4), 0 0 10px rgba(79, 179, 191, 0.2)' },
+          '50%': { boxShadow: '0 0 16px rgba(79, 179, 191, 0.5), 0 0 24px rgba(79, 179, 191, 0.25)' },
         }
       }
     },

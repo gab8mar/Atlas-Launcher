@@ -8,7 +8,7 @@
   }
 
   body {
-    background-color: #0a0a0f;
+    background-color: #000000;
     color: #ffffff;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   }
@@ -16,14 +16,14 @@
 
 @layer components {
   .atlas-card {
-    background-color: #1e1e30;
-    border: 1px solid #4b5563;
+    background-color: #0c0c0f;
+    border: 1px solid #1f242d;
     border-radius: 0.75rem;
     transition: all 0.2s;
   }
   .atlas-card:hover {
-    border-color: #00ffff;
-    box-shadow: 0 0 15px rgba(0, 255, 255, 0.3);
+    border-color: #4fb3bf;
+    box-shadow: 0 0 14px rgba(79, 179, 191, 0.22);
   }
 
   .atlas-btn {
@@ -33,14 +33,14 @@
     font-size: 0.875rem;
     text-transform: uppercase;
     transition: all 0.2s;
-    border: 2px solid #ff0055;
-    color: #ff0055;
+    border: 1.5px solid #4fb3bf;
+    color: #4fb3bf;
     background-color: transparent;
   }
   .atlas-btn:hover {
-    background-color: #ff0055;
-    color: #000000;
-    box-shadow: 0 0 20px rgba(255, 0, 85, 0.6);
+    background-color: #4fb3bf;
+    color: #0b1015;
+    box-shadow: 0 0 14px rgba(79, 179, 191, 0.28);
   }
 
   .atlas-btn-green {
@@ -50,14 +50,14 @@
     font-size: 0.875rem;
     text-transform: uppercase;
     transition: all 0.2s;
-    border: 2px solid #00ff44;
-    color: #00ff44;
+    border: 1.5px solid #5ec29b;
+    color: #5ec29b;
     background-color: transparent;
   }
   .atlas-btn-green:hover {
-    background-color: #00ff44;
-    color: #000000;
-    box-shadow: 0 0 20px rgba(0, 255, 68, 0.6);
+    background-color: #5ec29b;
+    color: #0b1015;
+    box-shadow: 0 0 14px rgba(94, 194, 155, 0.28);
   }
 
   .atlas-btn-cyan {
@@ -67,52 +67,52 @@
     font-size: 0.875rem;
     text-transform: uppercase;
     transition: all 0.2s;
-    border: 2px solid #00ffff;
-    color: #00ffff;
+    border: 1.5px solid #4fb3bf;
+    color: #4fb3bf;
     background-color: transparent;
   }
   .atlas-btn-cyan:hover {
-    background-color: #00ffff;
-    color: #000000;
-    box-shadow: 0 0 20px rgba(0, 255, 255, 0.6);
+    background-color: #4fb3bf;
+    color: #0b1015;
+    box-shadow: 0 0 14px rgba(79, 179, 191, 0.28);
   }
 
   .atlas-input {
-    background-color: #14141e;
-    border: 1px solid #4b5563;
+    background-color: #0a0a0d;
+    border: 1px solid #262b36;
     border-radius: 0.5rem;
     padding: 0.5rem 1rem;
     color: #ffffff;
     transition: all 0.2s;
   }
   .atlas-input:focus {
-    border-color: #ff0055;
+    border-color: #4fb3bf;
     outline: none;
     ring-width: 1px;
-    ring-color: #ff0055;
+    ring-color: #4fb3bf;
   }
 
   .atlas-panel {
-    background-color: #14141e;
-    border: 1px solid #4b5563;
+    background-color: #070709;
+    border: 1px solid #1f242d;
     border-radius: 0.75rem;
     padding: 1.5rem;
   }
 
   .text-neon-pink {
-    color: #ff0055;
+    color: #4fb3bf;
   }
 
   .text-neon-cyan {
-    color: #00ffff;
+    color: #4fb3bf;
   }
 
   .text-neon-green {
-    color: #00ff44;
+    color: #5ec29b;
   }
 
   .text-neon-yellow {
-    color: #ffcc00;
+    color: #d4b35f;
   }
 }
 

@@ -504,6 +504,9 @@ impl DesktopScanner {
     pub fn scan(&self) -> Result<Vec<DetectedGame>, String> {
         #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+
             let vault = shortcuts_vault_dir();
             let script = r#"
 $ErrorActionPreference = 'SilentlyContinue'
@@ -539,10 +542,13 @@ foreach ($dir in $urlDirs) {
 "#;
 
             let output = std::process::Command::new("powershell")
+                .creation_flags(CREATE_NO_WINDOW)
                 .env("ATLAS_SHORTCUTS_VAULT", &vault)
                 .args([
                     "-NoProfile",
                     "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
                     "-ExecutionPolicy",
                     "Bypass",
                     "-Command",
@@ -596,6 +602,16 @@ foreach ($dir in $urlDirs) {
                     .unwrap_or("")
                     .trim()
                     .to_string();
+                let arguments = item
+                    .get("Arguments")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let work_dir = item
+                    .get("WorkDir")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
 
                 if name.is_empty() || target.is_empty() {
                     continue;
@@ -615,22 +631,64 @@ foreach ($dir in $urlDirs) {
                     continue;
                 }
 
-                if !full_name.is_empty() {
+                let is_godot = is_godot_executable(&target_path);
+                if is_godot && is_godot_editor_shortcut(&name, arguments.as_deref()) {
+                    continue;
+                }
+
+                if !is_godot && !full_name.is_empty() {
                     let lnk_path = PathBuf::from(&full_name);
                     if !lnk_path.starts_with(&vault) {
                         move_shortcut_to_vault(&lnk_path, &vault);
                     }
                 }
 
-                let key = target.to_lowercase();
-                if !seen.insert(key) {
-                    continue;
-                }
+                if is_godot {
+                    let project_dir =
+                        extract_godot_project_dir(arguments.as_deref(), work_dir.as_deref());
+                    let key = if let Some(ref dir) = project_dir {
+                        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+                        format!("godot:{}", canonical.to_string_lossy().to_lowercase())
+                    } else {
+                        format!(
+                            "godot:{}|{}",
+                            target.to_lowercase(),
+                            arguments.as_deref().unwrap_or("").to_lowercase()
+                        )
+                    };
+                    if !seen.insert(key) {
+                        continue;
+                    }
 
-                let mut game = DetectedGame::new(normalize_game_name(&name), "custom");
-                game.executable_path = Some(target);
-                game.console = Some("PC".to_string());
-                games.push(game);
+                    let (proj_name, proj_icon) = project_dir
+                        .as_deref()
+                        .map(read_godot_project_info)
+                        .unwrap_or((None, None));
+                    let display_name =
+                        proj_name.unwrap_or_else(|| normalize_game_name(&name));
+
+                    let mut game = DetectedGame::new(display_name, "custom");
+                    game.executable_path = Some(target);
+                    game.arguments = arguments;
+                    game.cover_path = proj_icon.map(|p| p.to_string_lossy().to_string());
+                    game.console = Some("PC".to_string());
+                    game.release_year =
+                        extract_release_year(&name).or_else(|| known_release_year(&game.name));
+                    games.push(game);
+                } else {
+                    let key = target.to_lowercase();
+                    if !seen.insert(key) {
+                        continue;
+                    }
+
+                    let mut game = DetectedGame::new(normalize_game_name(&name), "custom");
+                    game.executable_path = Some(target);
+                    game.arguments = arguments;
+                    game.console = Some("PC".to_string());
+                    game.release_year =
+                        extract_release_year(&name).or_else(|| known_release_year(&game.name));
+                    games.push(game);
+                }
             }
 
             // Absorber también accesos directos `.url` de juegos de Steam/Epic del escritorio
@@ -660,31 +718,333 @@ fn clean_shortcut_name(name: &str) -> String {
         .to_string()
 }
 
+/// Elimina ruido de versión y sufijos de repacks/sitios (ej. `v23.07.2018-PiviGames.blog`)
+/// preservando números romanos (`GTA V`) y `vs.`.
+fn strip_release_noise(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+
+    // Truncar en tokens de versión precedidos por espacio, `-` o `_` donde `v`/`V` va seguida de un dígito
+    let chars: Vec<(usize, char)> = s.char_indices().collect();
+    for i in 1..chars.len().saturating_sub(1) {
+        let (sep_idx, prev_ch) = chars[i - 1];
+        let (_, cur_ch) = chars[i];
+        let (_, next_ch) = chars[i + 1];
+        if (prev_ch.is_whitespace() || prev_ch == '-' || prev_ch == '_')
+            && matches!(cur_ch, 'v' | 'V')
+            && next_ch.is_ascii_digit()
+        {
+            s.truncate(sep_idx);
+            break;
+        }
+    }
+
+    const RELEASE_SUFFIXES: &[&str] = &[
+        "-pivigames.blog",
+        "pivigames.blog",
+        "-pivigames",
+        "pivigames blog",
+        "pivigames",
+        "-elamigos",
+        "elamigos",
+        "-fitgirl",
+        "fitgirl repack",
+        "fitgirl",
+        "-dodi",
+        "dodi repack",
+        "dodi",
+        "-codex",
+        "-skidrow",
+        "-plaza",
+        "-razor1911",
+        "-gog",
+        "-goldberg",
+        "-tenoke",
+        "-rune",
+        "-flt",
+        "-empress",
+    ];
+
+    loop {
+        let trimmed_len = s
+            .trim_end_matches(|c: char| c.is_whitespace() || c == '-' || c == '_')
+            .len();
+        s.truncate(trimmed_len);
+        let lower = s.to_ascii_lowercase();
+        let mut stripped = false;
+        for suffix in RELEASE_SUFFIXES {
+            if lower.ends_with(suffix) && s.len() > suffix.len() {
+                let new_len = s.len() - suffix.len();
+                s.truncate(new_len);
+                stripped = true;
+                break;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+
+    s.chars()
+        .map(|c| if c == '.' || c == '_' { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_end_matches(|c: char| c.is_whitespace() || c == '-' || c == '_')
+        .to_string()
+}
+
+fn is_godot_executable(target: &Path) -> bool {
+    target
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase().starts_with("godot"))
+        .unwrap_or(false)
+}
+
+fn split_shortcut_args(input: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut has_token = false;
+
+    for ch in input.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                has_token = true;
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if has_token {
+                    args.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            c => {
+                current.push(c);
+                has_token = true;
+            }
+        }
+    }
+
+    if has_token {
+        args.push(current);
+    }
+
+    args
+}
+
+fn is_godot_editor_shortcut(name: &str, args: Option<&str>) -> bool {
+    let lower_name = name.to_lowercase();
+    if lower_name.contains("en godot")
+        || lower_name.contains("in godot")
+        || lower_name.contains("godot editor")
+    {
+        return true;
+    }
+
+    let Some(raw_args) = args.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+
+    split_shortcut_args(raw_args).iter().any(|token| {
+        matches!(
+            token.to_lowercase().as_str(),
+            "-e" | "--editor" | "-p" | "--project-manager"
+        )
+    })
+}
+
+fn extract_godot_project_dir(args: Option<&str>, work_dir: Option<&str>) -> Option<PathBuf> {
+    if let Some(raw_args) = args {
+        let tokens = split_shortcut_args(raw_args);
+        let mut i = 0;
+        while i < tokens.len() {
+            let candidate = if tokens[i].eq_ignore_ascii_case("--path") {
+                i += 1;
+                tokens.get(i).map(|s| s.as_str())
+            } else if let Some(rest) = tokens[i]
+                .strip_prefix("--path=")
+                .or_else(|| tokens[i].strip_prefix("--PATH="))
+            {
+                Some(rest)
+            } else {
+                None
+            };
+
+            if let Some(path_str) = candidate {
+                let dir = PathBuf::from(path_str.trim());
+                if dir.join("project.godot").is_file() {
+                    return Some(dir);
+                }
+            }
+            i += 1;
+        }
+    }
+
+    if let Some(wd) = work_dir {
+        let dir = PathBuf::from(wd.trim());
+        if dir.join("project.godot").is_file() {
+            return Some(dir);
+        }
+    }
+
+    None
+}
+
+fn read_godot_project_info(project_dir: &Path) -> (Option<String>, Option<PathBuf>) {
+    let Ok(content) = std::fs::read_to_string(project_dir.join("project.godot")) else {
+        return (None, None);
+    };
+
+    let mut project_name = None;
+    let mut icon_value = None;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("config/name=") {
+            let val = rest.trim().trim_matches('"').trim();
+            if !val.is_empty() {
+                project_name = Some(val.to_string());
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("config/icon=") {
+            let val = rest.trim().trim_matches('"').trim();
+            if !val.is_empty() {
+                icon_value = Some(val.to_string());
+            }
+        }
+    }
+
+    let is_raster_image = |p: &Path| {
+        p.is_file()
+            && p.extension()
+                .map(|e| {
+                    matches!(
+                        e.to_string_lossy().to_lowercase().as_str(),
+                        "png" | "jpg" | "jpeg" | "webp"
+                    )
+                })
+                .unwrap_or(false)
+    };
+
+    let mut resolved_icon = None;
+    if let Some(raw_icon) = icon_value {
+        let candidate = if let Some(rel) = raw_icon.strip_prefix("res://") {
+            project_dir.join(rel.replace('/', "\\"))
+        } else {
+            PathBuf::from(raw_icon)
+        };
+
+        if is_raster_image(&candidate) {
+            resolved_icon = Some(candidate);
+        } else if let Some(parent) = candidate.parent() {
+            for fallback_name in ["icon.png", "game_icon.png"] {
+                let fb = parent.join(fallback_name);
+                if is_raster_image(&fb) {
+                    resolved_icon = Some(fb);
+                    break;
+                }
+            }
+        }
+    }
+
+    if resolved_icon.is_none() {
+        for fallback_name in ["icon.png", "game_icon.png"] {
+            let fb = project_dir.join(fallback_name);
+            if is_raster_image(&fb) {
+                resolved_icon = Some(fb);
+                break;
+            }
+        }
+    }
+
+    (project_name, resolved_icon)
+}
+
+/// Extrae un año de lanzamiento (1970..=2030) entre paréntesis, p. ej. `Titulo (2004)`.
+fn extract_release_year(raw: &str) -> Option<i32> {
+    let mut rest = raw;
+    while let Some(open) = rest.find('(') {
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find(')') {
+            let inner = after_open[..close].trim();
+            if inner.len() == 4 && inner.chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(year) = inner.parse::<i32>() {
+                    if (1970..=2030).contains(&year) {
+                        return Some(year);
+                    }
+                }
+            }
+            rest = &after_open[close + 1..];
+        } else {
+            break;
+        }
+    }
+    None
+}
+
+/// Año de publicación conocido para títulos locales cuyo ejecutable o carpeta no lo incluye.
+fn known_release_year(name: &str) -> Option<i32> {
+    match name.to_lowercase().as_str() {
+        "age of pirates 2: city of abandoned ships" => Some(2009),
+        "assassin's creed iii" => Some(2012),
+        "ben 10: protector of earth" => Some(2007),
+        "crash of the titans" => Some(2007),
+        "death road to canada" => Some(2016),
+        "downhill domination" => Some(2003),
+        "dragon age origins" | "dragon age: origins" => Some(2009),
+        "dragon age ii" => Some(2011),
+        "dragon ball z: budokai tenkaichi 3" => Some(2007),
+        "football manager 2023" => Some(2022),
+        "grand theft auto: san andreas" => Some(2004),
+        "halo: combat evolved" => Some(2001),
+        "league of legends" => Some(2009),
+        "metal slug anthology" => Some(2006),
+        "mortal kombat: shaolin monks" => Some(2005),
+        "pac-man world rally" => Some(2006),
+        "roblox" => Some(2006),
+        "the simpsons: hit & run" => Some(2003),
+        "total extreme wrestling 2010" => Some(2010),
+        "wwe smackdown vs. raw 2011" => Some(2010),
+        "xcom enemy within" | "xcom: enemy within" => Some(2013),
+        _ => None,
+    }
+}
+
 /// Normaliza nombres abreviados o alternativos conocidos para mostrar el título oficial
 /// y mejorar el emparejamiento de portadas y sagas.
 fn normalize_game_name(raw: &str) -> String {
     let cleaned = clean_shortcut_name(raw);
     let lower = cleaned.to_lowercase();
 
-    if lower.starts_with("simpsons hit & run") || lower.starts_with("the simpsons hit & run") {
+    if lower.starts_with("simpsons hit & run")
+        || lower.starts_with("the simpsons hit & run")
+        || lower.starts_with("the simpsons - hit & run")
+    {
         return "The Simpsons: Hit & Run".to_string();
     }
 
     match lower.as_str() {
-        "age of pirates 2" | "age of pirates ii" | "age of pirates 2: city of abandoned ships" => {
-            "Sea Dogs: City of Abandoned Ships".to_string()
+        "age of pirates 2"
+        | "age of pirates ii"
+        | "age of pirates 2: city of abandoned ships" => {
+            "Age of Pirates 2: City of Abandoned Ships".to_string()
         }
         "tew2010" | "tew 2010" | "total.extreme.wrestling.2010" => {
             "Total Extreme Wrestling 2010".to_string()
         }
         "halo ce" | "halo custom edition" => "Halo: Combat Evolved".to_string(),
-        "ben 10 poe" | "ben 10 protector of earth" => {
+        "ben 10 poe" | "ben 10 protector of earth" | "ben 10 - protector of earth" => {
             "Ben 10: Protector of Earth".to_string()
         }
-        "dbz bt3 vl final" | "dbz bt3" | "dbz budokai tenkaichi 3" => {
+        "dbz bt3 vl final"
+        | "dbz bt3"
+        | "dbz budokai tenkaichi 3"
+        | "dragon ball z - budokai tenkaichi 3" => {
             "Dragon Ball Z: Budokai Tenkaichi 3".to_string()
         }
-        "mortal kombat sm" | "mortal kombat shaolin monks" => {
+        "mortal kombat sm"
+        | "mortal kombat shaolin monks"
+        | "mortal kombat - shaolin monks" => {
             "Mortal Kombat: Shaolin Monks".to_string()
         }
         "sd vs raw 2011" | "svr 2011" | "smackdown vs raw 2011" => {
@@ -715,6 +1075,7 @@ fn is_non_game_shortcut(name: &str, target: &Path) -> bool {
         "uninstall", "desinstalar", "readme", "servidor", "escritorio remoto",
         "chrome remote", "vpn", "webcam", "driver", "actualiz", "update", "audacity",
         "gimp", "riot client", "cliente de riot", "riotclient", "crashhandler",
+        "crash_reporter", "crashreporter", "bugsplat", "errorhandler", "unitycrashhandler",
         "crashpad", "dxsetup", "vcredist", "vc_redist", "redist", "unitycrash",
     ];
 
@@ -839,6 +1200,7 @@ impl RiotScanner {
                             product_id
                         ));
                         game.console = Some("PC".to_string());
+                        game.release_year = known_release_year(&game.name);
                         games.push(game);
                     }
                 }
@@ -1214,6 +1576,7 @@ fn scan_rom_directory(
         let mut game = DetectedGame::new(clean_rom_name(&stem), "emulator");
         game.rom_iso_path = Some(path.to_string_lossy().to_string());
         game.console = Some(console.to_string());
+        game.release_year = extract_release_year(&stem).or_else(|| known_release_year(&game.name));
         if let Some(emu) = find_emulator_for_console(console, emulators) {
             game.executable_path = Some(emu.executable.to_string_lossy().to_string());
         }
@@ -1254,6 +1617,7 @@ impl DiskGameScanner {
             "steam",
             "steamlibrary",
             "epic games",
+            "xboxgames",
             "emuladores",
             "emulation",
             "emulators",
@@ -1273,10 +1637,11 @@ impl DiskGameScanner {
             || dir.join("package.json").exists()
             || dir.join("Cargo.toml").exists()
             || dir.join(".venv").exists()
+            || dir.join("project.godot").exists()
     }
 
-    fn pick_main_exe(folder: &Path, folder_name: &str) -> Option<PathBuf> {
-        let entries = std::fs::read_dir(folder).ok()?;
+    fn pick_exe_in_dir(search_dir: &Path, folder_name: &str) -> Option<PathBuf> {
+        let entries = std::fs::read_dir(search_dir).ok()?;
         let folder_clean: String = folder_name
             .to_lowercase()
             .chars()
@@ -1318,6 +1683,9 @@ impl DiskGameScanner {
             {
                 score += 10;
             }
+            if stem_clean == "gamelaunchhelper" {
+                score += 8;
+            }
             if stem_clean.contains("setup") || stem_clean.contains("config") {
                 score -= 5;
             }
@@ -1328,13 +1696,51 @@ impl DiskGameScanner {
         candidates.into_iter().next().map(|(_, p)| p)
     }
 
+    fn pick_main_exe(folder: &Path, folder_name: &str) -> Option<PathBuf> {
+        if let Some(exe) = Self::pick_exe_in_dir(folder, folder_name) {
+            return Some(exe);
+        }
+
+        // Diseños habituales cuando el ejecutable vive en una subcarpeta (XboxGames/Content, bin, Binaries...)
+        for sub in ["Content", "bin", "Binaries"] {
+            let candidate_dir = folder.join(sub);
+            if candidate_dir.is_dir() {
+                if let Some(exe) = Self::pick_exe_in_dir(&candidate_dir, folder_name) {
+                    return Some(exe);
+                }
+            }
+        }
+
+        // Si el juego tiene una única subcarpeta anidada (p. ej. CarpetaJuego/CarpetaJuego/Juego.exe)
+        if let Ok(entries) = std::fs::read_dir(folder) {
+            let subdirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            if subdirs.len() == 1 {
+                if let Some(exe) = Self::pick_exe_in_dir(&subdirs[0], folder_name) {
+                    return Some(exe);
+                }
+            }
+        }
+
+        None
+    }
+
     pub fn scan(&self, already_detected_exes: &HashSet<String>) -> Vec<DetectedGame> {
         let mut games = Vec::new();
         let mut seen = already_detected_exes.clone();
 
         for drive in available_drives() {
             let mut containers: Vec<(PathBuf, bool)> = Vec::new();
-            for sub in ["Games", "Juegos", "Program Files (x86)\\Games", "Program Files\\Games"] {
+            for sub in [
+                "Games",
+                "Juegos",
+                "XboxGames",
+                "Program Files (x86)\\Games",
+                "Program Files\\Games",
+            ] {
                 let p = drive.join(sub);
                 if p.is_dir() {
                     containers.push((p, true));
@@ -1366,14 +1772,28 @@ impl DiskGameScanner {
                         continue;
                     }
 
+                    // Si ya detectamos un ejecutable dentro de esta carpeta (ej. vía Escritorio/Steam), no buscar otro secundario
+                    let dir_prefix = format!(
+                        "{}\\",
+                        dir.to_string_lossy().trim_end_matches('\\').to_lowercase()
+                    );
+                    if already_detected_exes
+                        .iter()
+                        .any(|exe| exe.starts_with(&dir_prefix))
+                    {
+                        continue;
+                    }
+
                     if let Some(exe) = Self::pick_main_exe(&dir, &folder_name) {
                         let exe_key = exe.to_string_lossy().to_lowercase();
                         if seen.insert(exe_key) {
-                            let clean_title = folder_name.replace('.', " ");
+                            let clean_title = strip_release_noise(&folder_name);
                             let mut game =
                                 DetectedGame::new(normalize_game_name(&clean_title), "custom");
                             game.executable_path = Some(exe.to_string_lossy().to_string());
                             game.console = Some("PC".to_string());
+                            game.release_year = extract_release_year(&folder_name)
+                                .or_else(|| known_release_year(&game.name));
                             games.push(game);
                         }
                     }
@@ -1558,7 +1978,7 @@ mod tests {
     fn normalizes_known_aliases_and_rom_names() {
         assert_eq!(
             normalize_game_name("Age of Pirates 2"),
-            "Sea Dogs: City of Abandoned Ships"
+            "Age of Pirates 2: City of Abandoned Ships"
         );
         assert_eq!(
             normalize_game_name("TEW2010"),
@@ -1567,6 +1987,10 @@ mod tests {
         assert_eq!(
             clean_rom_name("God of War (USA) [SCUS-97399]"),
             "God of War"
+        );
+        assert_eq!(
+            clean_rom_name("Dragon Ball Z - Budokai Tenkaichi 3 (2007)"),
+            "Dragon Ball Z: Budokai Tenkaichi 3"
         );
         assert_eq!(
             normalize_game_name("Ben 10 POE"),
@@ -1592,5 +2016,55 @@ mod tests {
             normalize_game_name("Pac-Man Rally"),
             "Pac-Man World Rally"
         );
+    }
+
+    #[test]
+    fn extracts_release_year_and_filters_crash_reporters() {
+        assert_eq!(
+            extract_release_year("Grand Theft Auto - San Andreas (2004)"),
+            Some(2004)
+        );
+        assert_eq!(
+            extract_release_year("WWE SmackDown vs. Raw 2011 (2010)"),
+            Some(2010)
+        );
+        assert_eq!(extract_release_year("Crash of the Titans"), None);
+        assert!(is_non_game_shortcut(
+            "crash_reporter",
+            Path::new("D:\\Football Manager 2023\\crash_reporter.exe")
+        ));
+    }
+
+    #[test]
+    fn strips_release_noise_from_folder_names() {
+        assert_eq!(
+            strip_release_noise("Death Road to Canada v23.07.2018-PiviGames.blog"),
+            "Death Road to Canada"
+        );
+        assert_eq!(
+            strip_release_noise("Total.Extreme.Wrestling.2010"),
+            "Total Extreme Wrestling 2010"
+        );
+        assert_eq!(
+            strip_release_noise("Grand Theft Auto V"),
+            "Grand Theft Auto V"
+        );
+        assert_eq!(
+            strip_release_noise("WWE SmackDown vs. Raw 2011"),
+            "WWE SmackDown vs Raw 2011"
+        );
+    }
+
+    #[test]
+    fn detects_godot_editor_shortcuts() {
+        assert!(is_godot_editor_shortcut(
+            "Abrir Zommunity en Godot",
+            Some("-e --path \"E:\\Zommunity\"")
+        ));
+        assert!(is_godot_editor_shortcut("Godot", None));
+        assert!(!is_godot_editor_shortcut(
+            "Jugar Zommunity",
+            Some("--path \"E:\\Zommunity\"")
+        ));
     }
 }
