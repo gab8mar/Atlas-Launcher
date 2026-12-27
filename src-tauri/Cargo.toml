@@ -1,6 +1,6 @@
 [package]
 name = "atlas-launcher"
-version = "1.0.1"
+version = "1.0.2"
 description = "Atlas Launcher - Universal Game Library Consolidator"
 authors = ["Atlas Launcher Team"]
 edition = "2021"
