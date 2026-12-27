@@ -307,7 +307,7 @@ pub async fn save_games(pool: &SqlitePool, games: &[DetectedGame]) -> Result<usi
                 END,
                 is_emulated = excluded.is_emulated,
                 console = excluded.console,
-                release_year = excluded.release_year,
+                release_year = COALESCE(excluded.release_year, games.release_year),
                 installed = 1,
                 updated_at = CURRENT_TIMESTAMP
             "#,
@@ -495,6 +495,22 @@ pub async fn add_custom_game(
     Ok(id)
 }
 
+/// Actualiza `last_played` al lanzar un juego sin sumar minutos ficticios.
+pub async fn touch_last_played(pool: &SqlitePool, game_id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        UPDATE games
+        SET last_played = CURRENT_TIMESTAMP
+        WHERE id = ?1
+        "#,
+    )
+    .bind(game_id)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
 /// Registra tiempo de sesión jugado
 pub async fn record_playtime(
     pool: &SqlitePool,
@@ -551,18 +567,22 @@ pub struct MetadataUpsert<'a> {
     pub rating: Option<f64>,
 }
 
-/// Devuelve el nombre de un juego y su carátula actual.
+/// Devuelve el nombre, carátula y año de lanzamiento de un juego.
 pub async fn game_name_and_cover(
     pool: &SqlitePool,
     id: i64,
-) -> Result<Option<(String, Option<String>)>, sqlx::Error> {
-    let row = sqlx::query("SELECT name, cover_path FROM games WHERE id = ?1")
+) -> Result<Option<(String, Option<String>, Option<i32>)>, sqlx::Error> {
+    let row = sqlx::query("SELECT name, cover_path, release_year FROM games WHERE id = ?1")
         .bind(id)
         .fetch_optional(pool)
         .await?;
 
     match row {
-        Some(row) => Ok(Some((row.try_get("name")?, row.try_get("cover_path")?))),
+        Some(row) => Ok(Some((
+            row.try_get("name")?,
+            row.try_get("cover_path")?,
+            row.try_get("release_year")?,
+        ))),
         None => Ok(None),
     }
 }
@@ -571,24 +591,44 @@ pub async fn game_name_and_cover(
 pub async fn list_games_without_cover(
     pool: &SqlitePool,
     limit: i64,
-) -> Result<Vec<(i64, String)>, sqlx::Error> {
-    let rows = sqlx::query(
+) -> Result<Vec<(i64, String, Option<i32>)>, sqlx::Error> {
+    list_games_for_metadata(pool, limit, false).await
+}
+
+/// Lista juegos instalados para enriquecer metadatos/carátulas.
+pub async fn list_games_for_metadata(
+    pool: &SqlitePool,
+    limit: i64,
+    include_with_cover: bool,
+) -> Result<Vec<(i64, String, Option<i32>)>, sqlx::Error> {
+    let sql = if include_with_cover {
         r#"
-        SELECT id, name
+        SELECT id, name, release_year
+        FROM games
+        WHERE installed = 1
+        ORDER BY name COLLATE NOCASE
+        LIMIT ?1
+        "#
+    } else {
+        r#"
+        SELECT id, name, release_year
         FROM games
         WHERE installed = 1
           AND (cover_path IS NULL OR TRIM(cover_path) = '')
         ORDER BY name COLLATE NOCASE
         LIMIT ?1
-        "#,
-    )
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
+        "#
+    };
+
+    let rows = sqlx::query(sql).bind(limit).fetch_all(pool).await?;
 
     let mut games = Vec::with_capacity(rows.len());
     for row in rows {
-        games.push((row.try_get("id")?, row.try_get("name")?));
+        games.push((
+            row.try_get("id")?,
+            row.try_get("name")?,
+            row.try_get("release_year")?,
+        ));
     }
     Ok(games)
 }

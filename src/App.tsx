@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import { listen } from '@tauri-apps/api/event';
@@ -119,12 +119,12 @@ interface MetadataBulkResult {
 type View = 'catalog' | 'list' | 'sagas';
 
 const PLATFORM_COLORS: Record<string, string> = {
-  steam: '#0a98fc',
-  epic: '#8b5cf6',
-  gog: '#ff4500',
-  riot: '#d13639',
-  emulator: '#00ff88',
-  custom: '#ffcc00',
+  steam: '#5b9bd5',
+  epic: '#9b87d6',
+  gog: '#d98a5f',
+  riot: '#c97a7e',
+  emulator: '#5ec29b',
+  custom: '#d4b35f',
 };
 
 const PLATFORM_LABELS: Record<string, string> = {
@@ -137,16 +137,16 @@ const PLATFORM_LABELS: Record<string, string> = {
 };
 
 const CONSOLE_COLORS: Record<string, string> = {
-  'PlayStation 2': '#3b82f6',
-  PS2: '#3b82f6',
-  PSP: '#38bdf8',
-  'Nintendo DS': '#f472b6',
-  'Nintendo 3DS': '#fb7185',
-  'GameCube / Wii': '#a855f7',
-  'PlayStation 3': '#6366f1',
-  PS3: '#6366f1',
-  'Nintendo Switch': '#ef4444',
-  'Game Boy Advance': '#8b5cf6',
+  'PlayStation 2': '#6b9be2',
+  PS2: '#6b9be2',
+  PSP: '#5fb0cf',
+  'Nintendo DS': '#c785a8',
+  'Nintendo 3DS': '#cf8592',
+  'GameCube / Wii': '#9b87d6',
+  'PlayStation 3': '#7c88d8',
+  PS3: '#7c88d8',
+  'Nintendo Switch': '#cf7a7a',
+  'Game Boy Advance': '#9b87d6',
 };
 
 function platformDisplayLabel(game: Game): string {
@@ -243,20 +243,42 @@ function formatPlaytime(minutes: number): string {
 
 function Poster({ game, className }: { game: Game; className?: string }) {
   const [imageError, setImageError] = useState(false);
+  const [isLandscape, setIsLandscape] = useState(false);
   const src = coverSource(game.cover_path);
+
+  useEffect(() => {
+    setImageError(false);
+    setIsLandscape(false);
+  }, [src]);
 
   if (src && !imageError) {
     return (
       <div
-        className={`relative aspect-[2/3] w-full overflow-hidden rounded bg-black/60 shadow-lg ${
+        className={`relative aspect-[2/3] w-full overflow-hidden rounded bg-[#050507] shadow-lg ${
           className ?? ''
         }`}
       >
+        {isLandscape && (
+          <img
+            src={src}
+            alt=""
+            aria-hidden="true"
+            className="absolute inset-0 h-full w-full scale-110 object-cover opacity-35 blur-md"
+          />
+        )}
         <img
           src={src}
           alt={game.name}
+          onLoad={(e) => {
+            const img = e.currentTarget;
+            setIsLandscape(img.naturalWidth > img.naturalHeight * 1.15);
+          }}
           onError={() => setImageError(true)}
-          className="h-full w-full object-contain"
+          className={
+            isLandscape
+              ? 'relative z-10 h-full w-full object-contain p-1.5'
+              : 'h-full w-full object-cover object-center'
+          }
         />
       </div>
     );
@@ -431,7 +453,7 @@ function EditGameModal({
       <div className="w-full max-w-xl rounded-xl border border-gray-700 bg-atlas-panel p-6 shadow-2xl">
         <div className="flex items-center justify-between border-b border-gray-800 pb-4">
           <div className="flex items-center gap-2">
-            <Edit3 className="h-5 w-5 text-neon-pink" />
+            <Edit3 className="h-5 w-5 text-neon-cyan" />
             <h3 className="text-lg font-bold uppercase tracking-wider text-white">
               Editar Registro de Juego
             </h3>
@@ -1053,7 +1075,7 @@ function GeneralSettingsModal({
       <div className="w-full max-w-lg rounded-xl border border-gray-700 bg-atlas-panel p-6 shadow-2xl">
         <div className="flex items-center justify-between border-b border-gray-800 pb-4">
           <div className="flex items-center gap-2">
-            <Sliders className="h-5 w-5 text-neon-pink" />
+            <Sliders className="h-5 w-5 text-neon-cyan" />
             <h3 className="text-lg font-bold uppercase tracking-wider text-white">
               {lang === 'es' ? 'Configuración General' : 'General Settings'}
             </h3>
@@ -1080,7 +1102,7 @@ function GeneralSettingsModal({
                 onClick={() => setLang('es')}
                 className={`rounded border px-4 py-2 font-mono text-xs font-bold transition-colors ${
                   lang === 'es'
-                    ? 'border-neon-pink bg-neon-pink text-black'
+                    ? 'border-neon-cyan bg-neon-cyan text-[#0b1015]'
                     : 'border-gray-700 bg-gray-900/80 text-gray-300 hover:border-gray-500 hover:text-white'
                 }`}
               >
@@ -1091,7 +1113,7 @@ function GeneralSettingsModal({
                 onClick={() => setLang('en')}
                 className={`rounded border px-4 py-2 font-mono text-xs font-bold transition-colors ${
                   lang === 'en'
-                    ? 'border-neon-pink bg-neon-pink text-black'
+                    ? 'border-neon-cyan bg-neon-cyan text-[#0b1015]'
                     : 'border-gray-700 bg-gray-900/80 text-gray-300 hover:border-gray-500 hover:text-white'
                 }`}
               >
@@ -1144,21 +1166,21 @@ function GeneralSettingsModal({
               <button
                 type="button"
                 onClick={() => onResizeWindow(1280, 760)}
-                className="rounded border border-gray-700 bg-gray-900/80 px-2 py-2 font-mono text-[11px] text-gray-300 hover:border-neon-pink hover:text-white"
+                className="rounded border border-gray-700 bg-gray-900/80 px-2 py-2 font-mono text-[11px] text-gray-300 hover:border-neon-cyan hover:text-white"
               >
                 1280 × 760
               </button>
               <button
                 type="button"
                 onClick={() => onResizeWindow(1440, 840)}
-                className="rounded border border-gray-700 bg-gray-900/80 px-2 py-2 font-mono text-[11px] text-gray-300 hover:border-neon-pink hover:text-white"
+                className="rounded border border-gray-700 bg-gray-900/80 px-2 py-2 font-mono text-[11px] text-gray-300 hover:border-neon-cyan hover:text-white"
               >
                 1440 × 840
               </button>
               <button
                 type="button"
                 onClick={() => onResizeWindow(1600, 840)}
-                className="rounded border border-gray-700 bg-gray-900/80 px-2 py-2 font-mono text-[11px] text-gray-300 hover:border-neon-pink hover:text-white"
+                className="rounded border border-gray-700 bg-gray-900/80 px-2 py-2 font-mono text-[11px] text-gray-300 hover:border-neon-cyan hover:text-white"
               >
                 1600 × 840
               </button>
@@ -1169,7 +1191,7 @@ function GeneralSettingsModal({
                 onClick={onToggleFullscreen}
                 className={`flex w-full items-center justify-center gap-2 rounded border px-4 py-2.5 font-mono text-xs font-bold transition-colors ${
                   isFullscreen
-                    ? 'border-neon-pink bg-neon-pink/20 text-neon-pink hover:bg-neon-pink/30'
+                    ? 'border-neon-cyan bg-neon-cyan/20 text-neon-cyan hover:bg-neon-cyan/30'
                     : 'border-gray-700 bg-gray-900/80 text-gray-300 hover:border-neon-cyan hover:text-white'
                 }`}
               >
@@ -1197,7 +1219,7 @@ function GeneralSettingsModal({
                 disabled={checkingUpdate}
                 className={`flex w-full items-center justify-center gap-2 rounded border px-4 py-2.5 font-mono text-xs font-bold transition-colors disabled:opacity-50 ${
                   updateAvailable
-                    ? 'border-neon-pink bg-neon-pink/15 text-neon-pink hover:bg-neon-pink/25'
+                    ? 'border-neon-cyan bg-neon-cyan/15 text-neon-cyan hover:bg-neon-cyan/25'
                     : 'border-gray-700 bg-gray-900/80 text-gray-300 hover:border-neon-cyan hover:text-white'
                 }`}
               >
@@ -1308,7 +1330,7 @@ function UpdateModal({
                   Versión actual: <span className="text-white">v{info.current_version}</span>
                 </span>
                 <span className="text-gray-400">
-                  Nueva versión: <span className="text-neon-pink">v{info.latest_version}</span>
+                  Nueva versión: <span className="text-neon-cyan">v{info.latest_version}</span>
                 </span>
               </div>
 
@@ -1461,7 +1483,7 @@ export function App() {
         } else {
           map.set(key, {
             name: consoleName.toUpperCase(),
-            color: CONSOLE_COLORS[consoleName] || '#00ff88',
+            color: CONSOLE_COLORS[consoleName] || '#5ec29b',
             count: 1,
           });
         }
@@ -1510,7 +1532,12 @@ export function App() {
       .filter((saga) => saga.games.length > 0);
   }, [sagas, search, activePlatform]);
 
+  const didBootstrapRef = useRef(false);
+  const launchingRef = useRef<Map<number, number>>(new Map());
+
   useEffect(() => {
+    if (didBootstrapRef.current) return;
+    didBootstrapRef.current = true;
     void bootstrap(true);
   }, []);
 
@@ -1560,9 +1587,25 @@ export function App() {
         /* La descarga masiva también funciona sin barra de progreso. */
       });
 
+    let unlistenPlaytime: (() => void) | undefined;
+    void listen<number>('atlas-playtime-updated', () => {
+      void invokeCmd<Game[]>('list_games')
+        .then((refreshed) => setGames(refreshed))
+        .catch(() => {
+          /* Ignorar error transitorio al refrescar tiempo de juego. */
+        });
+    })
+      .then((stop) => {
+        unlistenPlaytime = stop;
+      })
+      .catch(() => {
+        /* El seguimiento de tiempo funciona en segundo plano aunque falle el listener. */
+      });
+
     return () => {
       unlisten?.();
       unlistenMetadata?.();
+      unlistenPlaytime?.();
     };
   }, []);
 
@@ -1702,6 +1745,13 @@ export function App() {
   }
 
   async function handleLaunch(game: Game) {
+    const now = Date.now();
+    const lastLaunch = launchingRef.current.get(game.id) ?? 0;
+    if (now - lastLaunch < 2500) {
+      return;
+    }
+    launchingRef.current.set(game.id, now);
+
     if (game.is_emulated && game.rom_iso_path) {
       if (!game.executable_path) {
         setStatus(`${game.name}: no se detectó emulador para ${game.console || 'esta ROM'}`);
@@ -1762,15 +1812,15 @@ export function App() {
 
   return (
     <div className={`flex h-screen flex-col overflow-hidden font-pixel transition-colors duration-200 ${
-      theme === 'light' ? 'bg-[#181824] text-gray-100' : 'bg-atlas-dark text-white'
+      theme === 'light' ? 'bg-[#121218] text-gray-100' : 'bg-black text-white'
     }`}>
       {/* Barra superior */}
-      <header className="sticky top-0 z-40 border-b border-gray-800 bg-black/70 backdrop-blur">
+      <header className="sticky top-0 z-40 border-b border-zinc-900 bg-black">
         <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4">
           <div className="flex items-center gap-3">
             <img src="/icon.png" alt="Atlas Logo" className="h-9 w-9 rounded-md object-contain" />
             <div>
-              <h1 className="text-2xl font-bold uppercase tracking-[0.2em] text-neon-pink">
+              <h1 className="text-2xl font-bold uppercase tracking-[0.2em] text-neon-cyan">
                 Atlas Launcher
               </h1>
               <p className="font-mono text-[10px] uppercase tracking-widest text-gray-300">
@@ -1829,7 +1879,7 @@ export function App() {
 
       <div className="flex min-h-0 flex-1">
         {/* Barra lateral */}
-        <aside className="scrollbar-hide w-64 shrink-0 overflow-y-auto border-r border-gray-800 bg-atlas-panel">
+        <aside className="scrollbar-hide w-64 shrink-0 overflow-y-auto border-r border-zinc-900 bg-black">
           <div className="flex min-h-full flex-col p-5">
             <h2 className="mb-3 font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-neon-cyan">
               Biblioteca
@@ -1845,20 +1895,20 @@ export function App() {
                       setActivePlatform(platform.id);
                       setActiveSaga(null);
                     }}
-                    className={`flex w-full items-center justify-between rounded px-3 py-2 font-mono text-xs transition-colors ${
+                    className={`flex w-full items-center justify-between rounded px-3 py-2 font-sans text-[13px] transition-colors ${
                       active
-                        ? 'bg-neon-pink text-black font-bold'
+                        ? 'bg-neon-cyan text-[#0b1015] font-bold'
                         : 'text-gray-200 hover:bg-gray-800/80 hover:text-white font-medium'
                     }`}
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2.5">
                       <span
                         className={`h-2 w-2 rounded-full ${active ? 'ring-1 ring-black/40' : ''}`}
                         style={{ backgroundColor: platform.color }}
                       />
-                      <span className={active ? 'text-black' : 'text-gray-100'}>{platform.name}</span>
+                      <span className={active ? 'text-[#0b1015]' : 'text-gray-100'}>{platform.name}</span>
                     </div>
-                    <span className={active ? 'text-black font-bold' : 'text-gray-400 font-mono text-[11px]'}>
+                    <span className={active ? 'text-[#0b1015] font-bold' : 'text-gray-400 font-sans text-xs'}>
                       {platform.count}
                     </span>
                   </button>
@@ -1879,14 +1929,14 @@ export function App() {
                     onClick={() => {
                       setActiveSaga(active ? null : saga.name);
                     }}
-                    className={`flex w-full items-center justify-between rounded px-3 py-1.5 font-mono text-xs transition-colors ${
+                    className={`flex w-full items-center justify-between rounded px-3 py-1.5 font-sans text-[13px] transition-colors ${
                       active
-                        ? 'bg-neon-cyan text-black font-bold'
+                        ? 'bg-neon-cyan text-[#0b1015] font-bold'
                         : 'text-gray-200 hover:bg-gray-800/80 hover:text-white font-medium'
                     }`}
                   >
-                    <span className={`truncate ${active ? 'text-black' : 'text-gray-100'}`}>{saga.name}</span>
-                    <span className={active ? 'text-black font-bold' : 'text-gray-400 font-mono text-[11px]'}>
+                    <span className={`truncate ${active ? 'text-[#0b1015]' : 'text-gray-100'}`}>{saga.name}</span>
+                    <span className={active ? 'text-[#0b1015] font-bold' : 'text-gray-400 font-sans text-xs'}>
                       {saga.games.length}
                     </span>
                   </button>
@@ -1904,7 +1954,7 @@ export function App() {
                   onClick={() => void applyFullscreen(!isFullscreen)}
                   className={`flex w-full items-center justify-center gap-2 rounded border px-3 py-2 font-mono text-[10px] uppercase tracking-wider transition-colors ${
                     isFullscreen
-                      ? 'border-[#00ffff] bg-[#00ffff]/15 text-[#00ffff] hover:bg-[#00ffff]/25'
+                      ? 'border-neon-cyan bg-neon-cyan/15 text-neon-cyan hover:bg-neon-cyan/25'
                       : 'border-gray-700 bg-gray-900/80 text-gray-300 hover:border-gray-500 hover:text-white'
                   }`}
                   title="Pantalla completa sin bordes (F11)"
@@ -1944,9 +1994,9 @@ export function App() {
         </aside>
 
         {/* Contenido */}
-        <main className="scrollbar-hide flex-1 overflow-y-auto bg-black/20 p-6">
-          <div className="mx-auto max-w-[1600px]">
-            <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-black">
+          <div className="shrink-0 border-b border-zinc-900 bg-black/95 px-6 py-4 backdrop-blur">
+            <div className="mx-auto flex max-w-[1600px] flex-wrap items-end justify-between gap-4">
               <div>
                 <h2 className="text-3xl font-bold uppercase tracking-wider text-white">
                   {activeSaga
@@ -1971,8 +2021,8 @@ export function App() {
                   aria-label={lang === 'es' ? 'Catálogo' : 'Catalog'}
                   className={`flex items-center justify-center rounded border p-2 transition-colors ${
                     view === 'catalog'
-                      ? 'border-neon-pink bg-neon-pink text-black'
-                      : 'border-gray-700 text-gray-400 hover:bg-gray-800 hover:text-white'
+                      ? 'border-neon-cyan bg-neon-cyan text-[#0b1015]'
+                      : 'border-zinc-800 text-gray-400 hover:bg-zinc-900 hover:text-white'
                   }`}
                 >
                   <LayoutGrid className="h-4 w-4" />
@@ -1984,8 +2034,8 @@ export function App() {
                   aria-label={lang === 'es' ? 'Lista' : 'List'}
                   className={`flex items-center justify-center rounded border p-2 transition-colors ${
                     view === 'list'
-                      ? 'border-neon-cyan bg-neon-cyan text-black'
-                      : 'border-gray-700 text-gray-400 hover:bg-gray-800 hover:text-white'
+                      ? 'border-neon-cyan bg-neon-cyan text-[#0b1015]'
+                      : 'border-zinc-800 text-gray-400 hover:bg-zinc-900 hover:text-white'
                   }`}
                 >
                   <ListIcon className="h-4 w-4" />
@@ -1997,43 +2047,46 @@ export function App() {
                   aria-label={lang === 'es' ? 'Sagas' : 'Sagas'}
                   className={`flex items-center justify-center rounded border p-2 transition-colors ${
                     view === 'sagas'
-                      ? 'border-neon-pink bg-neon-pink text-black'
-                      : 'border-gray-700 text-gray-400 hover:bg-gray-800 hover:text-white'
+                      ? 'border-neon-cyan bg-neon-cyan text-[#0b1015]'
+                      : 'border-zinc-800 text-gray-400 hover:bg-zinc-900 hover:text-white'
                   }`}
                 >
                   <BookOpen className="h-4 w-4" />
                 </button>
               </div>
             </div>
+          </div>
 
-            {/* Vistas */}
-            {view === 'catalog' ? (
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8">
-                {filteredGames.map((game) => {
-                  const accent = platformAccentColor(game);
-                  return (
-                    <div
-                      key={game.id}
-                      className="group relative flex flex-col justify-between overflow-hidden rounded-lg border border-gray-800 bg-atlas-panel transition-all hover:-translate-y-1 hover:border-gray-600 hover:shadow-xl"
-                    >
+          <div className="scrollbar-hide flex-1 overflow-y-auto p-6">
+            <div className="mx-auto max-w-[1600px]">
+              {/* Vistas */}
+              {view === 'catalog' ? (
+                <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
+                  {filteredGames.map((game) => {
+                    const accent = platformAccentColor(game);
+                    return (
+                      <div
+                        key={game.id}
+                        className="group relative flex flex-col justify-between overflow-hidden rounded-lg border border-zinc-900 bg-[#0a0a0d] transition-all hover:-translate-y-1 hover:border-neon-cyan/50 hover:shadow-xl"
+                      >
                       <button
                         type="button"
                         onClick={() => handleLaunch(game)}
                         className="text-left focus:outline-none"
                       >
                         <Poster game={game} />
-                        <div className="p-3">
-                          <h3 className="line-clamp-1 text-xs font-bold text-white group-hover:text-neon-pink">
+                        <div className="p-3.5">
+                          <h3 className="line-clamp-2 font-sans text-sm font-semibold leading-snug text-gray-100 group-hover:text-neon-cyan">
                             {game.name}
                           </h3>
-                          <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-gray-200">
-                            <span style={{ color: accent }} className="font-semibold">
+                          <div className="mt-1.5 flex items-center justify-between font-sans text-xs">
+                            <span style={{ color: accent }} className="font-semibold tracking-wide">
                               {platformDisplayLabel(game)}
                             </span>
-                            <span className="text-gray-300 font-medium">{game.release_year ?? '—'}</span>
+                            <span className="font-medium text-gray-400">{game.release_year ?? '—'}</span>
                           </div>
                           {game.play_time_minutes > 0 && (
-                            <p className="mt-1 font-mono text-[9px] text-gray-300">
+                            <p className="mt-1 font-sans text-[11px] text-gray-400">
                               Jugado: {formatPlaytime(game.play_time_minutes)}
                             </p>
                           )}
@@ -2069,7 +2122,7 @@ export function App() {
                   const accent = platformAccentColor(game);
                   return (
                     <div style={style} className="pr-2">
-                      <div className="atlas-card flex h-[120px] w-full items-center gap-4 p-3 text-left hover:border-neon-pink">
+                      <div className="atlas-card flex h-[120px] w-full items-center gap-4 p-3 text-left hover:border-neon-cyan">
                         <div className="w-[72px] shrink-0">
                           <Poster game={game} />
                         </div>
@@ -2137,10 +2190,10 @@ export function App() {
                             title={`${game.name} (${game.release_year ?? '—'})`}
                           >
                             <Poster game={game} />
-                            <p className="mt-1 line-clamp-1 text-[10px] text-gray-300">
+                            <p className="mt-1.5 line-clamp-1 font-sans text-xs font-medium text-gray-200">
                               {game.name}
                             </p>
-                            <p className="font-mono text-[9px] text-gray-300">
+                            <p className="font-sans text-[11px] text-gray-400">
                               {game.release_year ?? '—'}
                             </p>
                           </button>
@@ -2162,6 +2215,7 @@ export function App() {
                 ))}
               </div>
             )}
+            </div>
           </div>
         </main>
       </div>

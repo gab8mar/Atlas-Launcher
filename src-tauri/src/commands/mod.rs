@@ -9,6 +9,7 @@ use crate::updater;
 
 /// Progreso de la descarga masiva de portadas.
 const METADATA_PROGRESS_EVENT: &str = "atlas-metadata-progress";
+const PLAYTIME_UPDATED_EVENT: &str = "atlas-playtime-updated";
 
 /// Carpeta donde se guardan las imágenes descargadas (visible por el protocolo asset).
 fn covers_dir(app: &AppHandle) -> std::path::PathBuf {
@@ -100,30 +101,54 @@ async fn enrich_game(
     pool: &sqlx::SqlitePool,
     game_id: i64,
     name: &str,
+    known_release_year: Option<i32>,
 ) -> Result<MetadataFetchResult, String> {
     let mut warnings = Vec::new();
 
     let mut info = None;
     if client.has_igdb() {
-        match client.search_igdb(name).await {
+        match client.search_igdb(name, known_release_year).await {
             Ok(found) => info = found,
             Err(err) => warnings.push(format!("IGDB: {}", err)),
         }
     }
 
+    let effective_year = info
+        .as_ref()
+        .and_then(|m| m.release_year)
+        .or(known_release_year);
+
     let mut artwork = None;
     if client.has_steamgriddb() {
-        match client.search_steamgriddb(name).await {
+        match client.search_steamgriddb(name, effective_year).await {
             Ok(found) => artwork = found,
             Err(err) => warnings.push(format!("SteamGridDB: {}", err)),
         }
     }
 
-    // Si no hay portada de IGDB o SteamGridDB, consultar Steam Store (público y sin credenciales)
+    // Portadas verticales curadas (prioritarias sobre Steam Store / Wikipedia para evitar portadas múltiples o erróneas)
     if artwork.as_ref().and_then(|a| a.cover_url.as_ref()).is_none()
         && info.as_ref().and_then(|m| m.cover_url.as_ref()).is_none()
     {
-        if let Ok(Some(steam_art)) = client.search_steam_store(name).await {
+        if let Some(known_url) = metadata::known_portrait_cover(name) {
+            let known_art = metadata::Artwork {
+                cover_url: Some(known_url.to_string()),
+                banner_url: None,
+                logo_url: None,
+            };
+            if artwork.is_none() {
+                artwork = Some(known_art);
+            } else if let Some(ref mut art) = artwork {
+                art.cover_url = known_art.cover_url;
+            }
+        }
+    }
+
+    // Si no hay portada de IGDB o SteamGridDB, consultar Steam Store (solo carátulas verticales 600x900)
+    if artwork.as_ref().and_then(|a| a.cover_url.as_ref()).is_none()
+        && info.as_ref().and_then(|m| m.cover_url.as_ref()).is_none()
+    {
+        if let Ok(Some(steam_art)) = client.search_steam_store(name, effective_year).await {
             if artwork.is_none() {
                 artwork = Some(steam_art);
             } else if let Some(ref mut art) = artwork {
@@ -132,15 +157,28 @@ async fn enrich_game(
         }
     }
 
-    // Respaldo final para juegos de consola/PS2 o fuera de Steam: Wikipedia box art
+    // Respaldo final para juegos de consola/PS2 o fuera de Steam: Wikipedia box art (usando año si existe)
     if artwork.as_ref().and_then(|a| a.cover_url.as_ref()).is_none()
         && info.as_ref().and_then(|m| m.cover_url.as_ref()).is_none()
     {
-        if let Ok(Some(wiki_art)) = client.search_wikipedia_cover(name).await {
+        if let Ok(Some(wiki_art)) = client.search_wikipedia_cover(name, effective_year).await {
             if artwork.is_none() {
                 artwork = Some(wiki_art);
             } else if let Some(ref mut art) = artwork {
                 art.cover_url = wiki_art.cover_url;
+            }
+        }
+    }
+
+    // Último recurso: header horizontal de Steam Store si no existe portada vertical en ninguna fuente
+    if artwork.as_ref().and_then(|a| a.cover_url.as_ref()).is_none()
+        && info.as_ref().and_then(|m| m.cover_url.as_ref()).is_none()
+    {
+        if let Ok(Some(header_art)) = client.search_steam_store_header(name).await {
+            if artwork.is_none() {
+                artwork = Some(header_art);
+            } else if let Some(ref mut art) = artwork {
+                art.cover_url = header_art.cover_url;
             }
         }
     }
@@ -257,8 +295,8 @@ pub fn trigger_background_metadata_fetch(app: AppHandle, pool: sqlx::SqlitePool)
         }
 
         let total = targets.len();
-        for (idx, (game_id, name)) in targets.into_iter().enumerate() {
-            let outcome = enrich_game(&client, &pool, game_id, &name).await;
+        for (idx, (game_id, name, release_year)) in targets.into_iter().enumerate() {
+            let outcome = enrich_game(&client, &pool, game_id, &name, release_year).await;
             let (cover_path, error) = match outcome {
                 Ok(fetched) => (fetched.cover_path, None),
                 Err(err) => (None, Some(err)),
@@ -276,8 +314,8 @@ pub fn trigger_background_metadata_fetch(app: AppHandle, pool: sqlx::SqlitePool)
                 },
             );
 
-            // Pausa breve para evitar saturar rate limits de las APIs
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            // Pausa breve para evitar saturar rate limits de las APIs (p. ej. Wikimedia HTTP 429)
+            tokio::time::sleep(std::time::Duration::from_millis(650)).await;
         }
     });
 }
@@ -294,9 +332,35 @@ pub async fn init_database(state: State<'_, DbState>) -> Result<String, String> 
 /// Comando: Ejecutar escaneo completo y guardar resultados
 #[command]
 pub async fn scan_libraries(app: AppHandle, state: State<'_, DbState>) -> Result<ScanResult, String> {
-    let outcome = tokio::task::spawn_blocking(scanners::full_scan)
+    let mut outcome = tokio::task::spawn_blocking(scanners::full_scan)
         .await
         .map_err(|e| format!("Error en escaneo: {}", e))?;
+
+    let cache_dir = covers_dir(&app);
+    for game in &mut outcome.games {
+        let Some(ref path_str) = game.cover_path else {
+            continue;
+        };
+        if path_str.starts_with("http://") || path_str.starts_with("https://") {
+            continue;
+        }
+        let src = std::path::Path::new(path_str);
+        if src.is_file() && !src.starts_with(&cache_dir) {
+            let hash_src = format!("{}|{}|{}", game.platform, game.name, src.to_string_lossy());
+            let stem = format!(
+                "local-{}",
+                uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, hash_src.as_bytes()).simple()
+            );
+            match metadata::import_local_cover(src, &cache_dir, &stem) {
+                Ok(dest) => {
+                    game.cover_path = Some(dest.to_string_lossy().to_string());
+                }
+                Err(err) => {
+                    tracing::warn!("No se pudo importar la carátula local {:?}: {}", src, err);
+                }
+            }
+        }
+    }
 
     let pool = state
         .pool()
@@ -497,28 +561,22 @@ pub async fn fetch_game_metadata(
         .await
         .map_err(|e| format!("Error abriendo base de datos: {}", e))?;
 
-    let (name, _) = database::game_name_and_cover(pool, game_id)
+    let (name, _, release_year) = database::game_name_and_cover(pool, game_id)
         .await
         .map_err(|e| format!("Error leyendo el juego: {}", e))?
         .ok_or_else(|| "El juego ya no existe en la biblioteca".to_string())?;
 
     let client = metadata::MetadataClient::new(covers_dir(&app));
-    if !client.is_configured() {
-        return Err(
-            "Configura las claves de IGDB o SteamGridDB en Ajustes para descargar metadatos."
-                .to_string(),
-        );
-    }
-
-    enrich_game(&client, pool, game_id, &name).await
+    enrich_game(&client, pool, game_id, &name, release_year).await
 }
 
-/// Comando: Descargar portadas de los juegos que aún no tienen una
+/// Comando: Descargar portadas de los juegos que aún no tienen una (o todas si `force = true`)
 #[command]
 pub async fn fetch_missing_covers(
     app: AppHandle,
     state: State<'_, DbState>,
     limit: Option<i64>,
+    force: Option<bool>,
 ) -> Result<MetadataBulkResult, String> {
     let pool = state
         .pool()
@@ -526,15 +584,8 @@ pub async fn fetch_missing_covers(
         .map_err(|e| format!("Error abriendo base de datos: {}", e))?;
 
     let client = metadata::MetadataClient::new(covers_dir(&app));
-    if !client.is_configured() {
-        return Err(
-            "Configura las claves de IGDB o SteamGridDB en Ajustes para descargar metadatos."
-                .to_string(),
-        );
-    }
-
-    let max = limit.unwrap_or(12).clamp(1, 60);
-    let targets = database::list_games_without_cover(pool, max)
+    let max = limit.unwrap_or(100).clamp(1, 200);
+    let targets = database::list_games_for_metadata(pool, max, force.unwrap_or(false))
         .await
         .map_err(|e| format!("Error leyendo la biblioteca: {}", e))?;
 
@@ -543,8 +594,8 @@ pub async fn fetch_missing_covers(
         ..MetadataBulkResult::default()
     };
 
-    for (processed, (game_id, name)) in targets.into_iter().enumerate() {
-        let outcome = enrich_game(&client, pool, game_id, &name).await;
+    for (processed, (game_id, name, release_year)) in targets.into_iter().enumerate() {
+        let outcome = enrich_game(&client, pool, game_id, &name, release_year).await;
 
         let (cover_path, error) = match outcome {
             Ok(fetched) => {
@@ -623,15 +674,276 @@ pub fn save_metadata_settings(
     Ok(settings_view())
 }
 
-/// Comando: Lanzar juego nativo o por URI con registro de tiempo de juego
+static LAST_LAUNCH: std::sync::OnceLock<std::sync::Mutex<Option<(String, std::time::Instant)>>> =
+    std::sync::OnceLock::new();
+static ACTIVE_TRACKERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<i64>>> =
+    std::sync::OnceLock::new();
+
+fn try_register_tracker(game_id: i64) -> bool {
+    let lock = ACTIVE_TRACKERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    let mut guard = match lock.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.insert(game_id)
+}
+
+fn unregister_tracker(game_id: i64) {
+    if let Some(lock) = ACTIVE_TRACKERS.get() {
+        if let Ok(mut guard) = lock.lock() {
+            guard.remove(&game_id);
+        }
+    }
+}
+
+fn game_root_dir_lower(executable: &str) -> Option<String> {
+    let path = std::path::Path::new(executable);
+    let mut dir = path.parent()?;
+    for _ in 0..2 {
+        let name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            name.as_str(),
+            "win32" | "win64" | "x64" | "x86" | "bin" | "binaries" | "content"
+        ) {
+            if let Some(parent) = dir.parent() {
+                dir = parent;
+                continue;
+            }
+        }
+        break;
+    }
+    let s = dir.to_string_lossy().trim_end_matches('\\').to_lowercase();
+    if s.len() <= 3 {
+        None
+    } else {
+        Some(format!("{}\\", s))
+    }
+}
+
+#[derive(Clone)]
+struct TrackerTarget {
+    pid: Option<u32>,
+    watch_names: Vec<String>,
+    root_dir_prefix: Option<String>,
+}
+
+fn build_tracker_target(
+    pid: Option<u32>,
+    executable: &str,
+    arguments: Option<&str>,
+    is_emulated: bool,
+) -> TrackerTarget {
+    let exe_lower = executable.to_lowercase();
+    let args_lower = arguments.unwrap_or("").to_lowercase();
+
+    if is_emulated {
+        return TrackerTarget {
+            pid,
+            watch_names: Vec::new(),
+            root_dir_prefix: None,
+        };
+    }
+
+    if exe_lower.contains("riotclient") || args_lower.contains("--launch-product=") {
+        let watch_names = if args_lower.contains("valorant") {
+            vec!["valorant-win64-shipping.exe".to_string(), "valorant.exe".to_string()]
+        } else if args_lower.contains("bacon") {
+            vec!["lor.exe".to_string()]
+        } else {
+            // League of Legends: rastrear el cliente del juego y las partidas, NO RiotClientServices.exe
+            vec![
+                "league of legends.exe".to_string(),
+                "leagueclientux.exe".to_string(),
+                "leagueclient.exe".to_string(),
+            ]
+        };
+        return TrackerTarget {
+            pid: None,
+            watch_names,
+            root_dir_prefix: None,
+        };
+    }
+
+    if exe_lower.contains("roblox") {
+        return TrackerTarget {
+            pid: None,
+            watch_names: vec![
+                "robloxplayerbeta.exe".to_string(),
+                "robloxplayerlauncher.exe".to_string(),
+            ],
+            root_dir_prefix: None,
+        };
+    }
+
+    TrackerTarget {
+        pid,
+        watch_names: Vec::new(),
+        root_dir_prefix: game_root_dir_lower(executable),
+    }
+}
+
+fn is_target_running(sys: &mut sysinfo::System, target: &TrackerTarget) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+    );
+
+    if let Some(p) = target.pid {
+        if sys.process(Pid::from_u32(p)).is_some() {
+            return true;
+        }
+    }
+
+    if !target.watch_names.is_empty() {
+        for proc_item in sys.processes().values() {
+            let pname = proc_item.name().to_string_lossy().to_lowercase();
+            if target.watch_names.iter().any(|w| pname == *w) {
+                return true;
+            }
+        }
+    }
+
+    if let Some(prefix) = &target.root_dir_prefix {
+        for proc_item in sys.processes().values() {
+            if let Some(exe_path) = proc_item.exe() {
+                let exe_str = exe_path.to_string_lossy().to_lowercase();
+                if exe_str.starts_with(prefix) && !exe_str.contains("crash") {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}
+
+fn spawn_playtime_tracker(
+    app: AppHandle,
+    pool: sqlx::SqlitePool,
+    game_id: i64,
+    pid: Option<u32>,
+    executable: String,
+    arguments: Option<String>,
+    is_emulated: bool,
+) {
+    if !try_register_tracker(game_id) {
+        return;
+    }
+
+    let target = build_tracker_target(pid, &executable, arguments.as_deref(), is_emulated);
+    tauri::async_runtime::spawn(async move {
+        let mut sys = sysinfo::System::new();
+
+        // Esperar hasta 120s a que aparezca el proceso real del juego
+        let mut detected = false;
+        for _ in 0..24 {
+            let target_clone = target.clone();
+            let (alive, returned_sys) = tokio::task::spawn_blocking(move || {
+                let mut s = sys;
+                let alive = is_target_running(&mut s, &target_clone);
+                (alive, s)
+            })
+            .await
+            .unwrap_or_else(|_| (false, sysinfo::System::new()));
+            sys = returned_sys;
+
+            if alive {
+                detected = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+
+        if !detected {
+            unregister_tracker(game_id);
+            return;
+        }
+
+        let start = std::time::Instant::now();
+        let mut recorded_minutes: i64 = 0;
+
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+
+            let target_clone = target.clone();
+            let (alive, returned_sys) = tokio::task::spawn_blocking(move || {
+                let mut s = sys;
+                let alive = is_target_running(&mut s, &target_clone);
+                (alive, s)
+            })
+            .await
+            .unwrap_or_else(|_| (false, sysinfo::System::new()));
+            sys = returned_sys;
+
+            let elapsed_mins = (start.elapsed().as_secs() / 60) as i64;
+            if elapsed_mins > recorded_minutes {
+                let delta = elapsed_mins - recorded_minutes;
+                if database::record_playtime(&pool, game_id, delta).await.is_ok() {
+                    recorded_minutes = elapsed_mins;
+                    let _ = app.emit(PLAYTIME_UPDATED_EVENT, game_id);
+                }
+            }
+
+            if !alive {
+                let remaining_secs = start
+                    .elapsed()
+                    .as_secs()
+                    .saturating_sub((recorded_minutes as u64) * 60);
+                if remaining_secs >= 30 {
+                    if database::record_playtime(&pool, game_id, 1).await.is_ok() {
+                        let _ = app.emit(PLAYTIME_UPDATED_EVENT, game_id);
+                    }
+                }
+                break;
+            }
+        }
+
+        unregister_tracker(game_id);
+    });
+}
+
+fn should_skip_duplicate_launch(key: &str) -> bool {
+    let lock = LAST_LAUNCH.get_or_init(|| std::sync::Mutex::new(None));
+    let mut guard = match lock.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let now = std::time::Instant::now();
+    if let Some((last_key, last_at)) = guard.as_ref() {
+        if last_key == key && now.duration_since(*last_at) < std::time::Duration::from_millis(2500) {
+            return true;
+        }
+    }
+    *guard = Some((key.to_string(), now));
+    false
+}
+
+/// Comando: Lanzar juego nativo o por URI con registro real de tiempo de juego
 #[command]
 pub async fn launch_game(
+    app: AppHandle,
     state: State<'_, DbState>,
     game_id: Option<i64>,
     executable: String,
     arguments: Option<String>,
     working_directory: Option<String>,
 ) -> Result<launcher::LaunchResult, String> {
+    let launch_key = format!("native:{}:{}", game_id.unwrap_or(0), executable);
+    if should_skip_duplicate_launch(&launch_key) {
+        return Ok(launcher::LaunchResult {
+            success: true,
+            game_id,
+            message: "Juego ya iniciándose...".to_string(),
+            process_id: None,
+        });
+    }
+
     let manager = launcher::LauncherManager::new();
 
     let is_uri = executable.contains("://");
@@ -650,7 +962,18 @@ pub async fn launch_game(
     if result.success {
         if let Some(id) = game_id {
             if let Ok(pool) = state.pool().await {
-                let _ = database::record_playtime(pool, id, 1).await;
+                let _ = database::touch_last_played(pool, id).await;
+                if !is_uri {
+                    spawn_playtime_tracker(
+                        app,
+                        pool.clone(),
+                        id,
+                        result.process_id,
+                        executable,
+                        arguments,
+                        false,
+                    );
+                }
             }
         }
     }
@@ -661,12 +984,23 @@ pub async fn launch_game(
 /// Comando: Lanzar juego emulado (ROM/ISO)
 #[command]
 pub async fn launch_emulated_game(
+    app: AppHandle,
     state: State<'_, DbState>,
     game_id: Option<i64>,
     emulator_path: String,
     rom_iso_path: String,
     emulator_args: Option<String>,
 ) -> Result<launcher::LaunchResult, String> {
+    let launch_key = format!("emu:{}:{}:{}", game_id.unwrap_or(0), emulator_path, rom_iso_path);
+    if should_skip_duplicate_launch(&launch_key) {
+        return Ok(launcher::LaunchResult {
+            success: true,
+            game_id,
+            message: "Juego ya iniciándose...".to_string(),
+            process_id: None,
+        });
+    }
+
     let manager = launcher::LauncherManager::new();
     let result = manager
         .launch_emulated(&emulator_path, &rom_iso_path, emulator_args.as_deref())
@@ -675,7 +1009,16 @@ pub async fn launch_emulated_game(
     if result.success {
         if let Some(id) = game_id {
             if let Ok(pool) = state.pool().await {
-                let _ = database::record_playtime(pool, id, 1).await;
+                let _ = database::touch_last_played(pool, id).await;
+                spawn_playtime_tracker(
+                    app,
+                    pool.clone(),
+                    id,
+                    result.process_id,
+                    emulator_path,
+                    emulator_args,
+                    true,
+                );
             }
         }
     }

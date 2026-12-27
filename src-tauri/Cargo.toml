@@ -1,6 +1,6 @@
 [package]
 name = "atlas-launcher"
-version = "1.0.0"
+version = "1.0.1"
 description = "Atlas Launcher - Universal Game Library Consolidator"
 authors = ["Atlas Launcher Team"]
 edition = "2021"
@@ -44,6 +44,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Config
 toml = "0.8"
+
+# Monitoreo real de procesos en ejecución (tiempo de juego)
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
