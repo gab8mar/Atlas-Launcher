@@ -1444,6 +1444,24 @@ impl DiskGameScanner {
             || dir.join("project.godot").exists()
     }
 
+    fn score_exe_candidate(folder_clean: &str, stem_clean: &str) -> i32 {
+        let mut score = 0;
+        if !folder_clean.is_empty()
+            && (stem_clean == folder_clean
+                || folder_clean.contains(stem_clean)
+                || stem_clean.contains(folder_clean))
+        {
+            score += 10;
+        }
+        if stem_clean == "gamelaunchhelper" {
+            score += 25;
+        }
+        if stem_clean.contains("setup") || stem_clean.contains("config") {
+            score -= 5;
+        }
+        score
+    }
+
     fn pick_exe_in_dir(search_dir: &Path, folder_name: &str) -> Option<PathBuf> {
         let entries = std::fs::read_dir(search_dir).ok()?;
         let folder_clean: String = folder_name
@@ -1479,20 +1497,7 @@ impl DiskGameScanner {
                 .chars()
                 .filter(|c| c.is_alphanumeric())
                 .collect();
-            let mut score = 0;
-            if !folder_clean.is_empty()
-                && (stem_clean == folder_clean
-                    || folder_clean.contains(&stem_clean)
-                    || stem_clean.contains(&folder_clean))
-            {
-                score += 10;
-            }
-            if stem_clean == "gamelaunchhelper" {
-                score += 8;
-            }
-            if stem_clean.contains("setup") || stem_clean.contains("config") {
-                score -= 5;
-            }
+            let score = Self::score_exe_candidate(&folder_clean, &stem_clean);
             candidates.push((score, p));
         }
 
@@ -1877,5 +1882,17 @@ mod tests {
             "Jugar SWM",
             Path::new("E:\\Descargas\\Godot_v4.8-stable_win64.exe")
         ));
+    }
+
+    #[test]
+    fn gamelaunchhelper_outscores_folder_matching_exe() {
+        let helper_score = DiskGameScanner::score_exe_candidate("roblox", "gamelaunchhelper");
+        let binary_score = DiskGameScanner::score_exe_candidate("roblox", "robloxplayerbeta");
+        assert!(
+            helper_score > binary_score,
+            "expected gamelaunchhelper ({}) > robloxplayerbeta ({})",
+            helper_score,
+            binary_score
+        );
     }
 }
