@@ -61,6 +61,13 @@ interface ScanResult {
   errors: string[];
 }
 
+interface LaunchResult {
+  success: boolean;
+  game_id: number | null;
+  message: string;
+  process_id: number | null;
+}
+
 interface UpdateInfo {
   available: boolean;
   current_version: string;
@@ -1521,16 +1528,20 @@ export function App() {
   const filteredSagas = useMemo(() => {
     const query = search.trim().toLowerCase();
     return sagas
+      .filter((saga) => !activeSaga || saga.name === activeSaga)
       .map((saga) => ({
         ...saga,
         games: saga.games.filter((game) => {
           const matchesPlatform = matchesPlatformFilter(game, activePlatform);
-          const matchesQuery = !query || game.name.toLowerCase().includes(query);
+          const matchesQuery =
+            !query ||
+            game.name.toLowerCase().includes(query) ||
+            saga.name.toLowerCase().includes(query);
           return matchesPlatform && matchesQuery;
         }),
       }))
       .filter((saga) => saga.games.length > 0);
-  }, [sagas, search, activePlatform]);
+  }, [sagas, search, activePlatform, activeSaga]);
 
   const didBootstrapRef = useRef(false);
   const launchingRef = useRef<Map<number, number>>(new Map());
@@ -1760,12 +1771,16 @@ export function App() {
 
       setStatus(`LANZANDO ${game.name.toUpperCase()} (${(game.console || 'EMULADOR').toUpperCase()})...`);
       try {
-        await invokeCmd('launch_emulated_game', {
+        const res = await invokeCmd<LaunchResult>('launch_emulated_game', {
           gameId: game.id,
           emulatorPath: game.executable_path,
           romIsoPath: game.rom_iso_path,
           emulatorArgs: game.arguments || null,
         });
+        if (!res.success) {
+          setStatus(`ERROR AL LANZAR: ${res.message}`);
+          return;
+        }
         setStatus(`${game.name.toUpperCase()} EN EJECUCIÓN`);
 
         setTimeout(async () => {
@@ -1786,12 +1801,16 @@ export function App() {
 
     setStatus(`LANZANDO ${game.name.toUpperCase()}...`);
     try {
-      await invokeCmd('launch_game', {
+      const res = await invokeCmd<LaunchResult>('launch_game', {
         gameId: game.id,
         executable: game.executable_path,
         arguments: game.arguments || null,
         workingDirectory: null,
       });
+      if (!res.success) {
+        setStatus(`ERROR AL LANZAR: ${res.message}`);
+        return;
+      }
       setStatus(`${game.name.toUpperCase()} EN EJECUCIÓN`);
 
       // Refrescar lista de juegos para actualizar último jugado y tiempo
@@ -1927,7 +1946,12 @@ export function App() {
                     key={saga.name}
                     type="button"
                     onClick={() => {
-                      setActiveSaga(active ? null : saga.name);
+                      if (active) {
+                        setActiveSaga(null);
+                      } else {
+                        setActiveSaga(saga.name);
+                        setActivePlatform(null);
+                      }
                     }}
                     className={`flex w-full items-center justify-between rounded px-3 py-1.5 font-sans text-[13px] transition-colors ${
                       active
@@ -2061,6 +2085,28 @@ export function App() {
             <div className="mx-auto max-w-[1600px]">
               {/* Vistas */}
               {view === 'catalog' ? (
+                filteredGames.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center rounded-xl border border-zinc-800 bg-[#0a0a0d] px-6 py-16 text-center">
+                    <Gamepad2 className="mb-3 h-10 w-10 text-gray-600" />
+                    <p className="text-base font-bold text-white">No hay juegos que coincidan con los filtros</p>
+                    <p className="mt-1 font-mono text-xs text-gray-400">
+                      Prueba limpiando la búsqueda, la plataforma o la saga seleccionada.
+                    </p>
+                    {(search.trim() || activePlatform || activeSaga) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearch('');
+                          setActivePlatform(null);
+                          setActiveSaga(null);
+                        }}
+                        className="atlas-btn-cyan mt-4 px-4 py-2 font-mono text-xs"
+                      >
+                        Limpiar filtros
+                      </button>
+                    )}
+                  </div>
+                ) : (
                 <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
                   {filteredGames.map((game) => {
                     const accent = platformAccentColor(game);
@@ -2109,7 +2155,30 @@ export function App() {
                   );
                 })}
               </div>
+                )
             ) : view === 'list' ? (
+              filteredGames.length === 0 ? (
+                <div className="flex flex-col items-center justify-center rounded-xl border border-zinc-800 bg-[#0a0a0d] px-6 py-16 text-center">
+                  <Gamepad2 className="mb-3 h-10 w-10 text-gray-600" />
+                  <p className="text-base font-bold text-white">No hay juegos que coincidan con los filtros</p>
+                  <p className="mt-1 font-mono text-xs text-gray-400">
+                    Prueba limpiando la búsqueda, la plataforma o la saga seleccionada.
+                  </p>
+                  {(search.trim() || activePlatform || activeSaga) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearch('');
+                        setActivePlatform(null);
+                        setActiveSaga(null);
+                      }}
+                      className="atlas-btn-cyan mt-4 px-4 py-2 font-mono text-xs"
+                    >
+                      Limpiar filtros
+                    </button>
+                  )}
+                </div>
+              ) : (
               <List
                 height={700}
                 itemCount={filteredGames.length}
@@ -2169,6 +2238,28 @@ export function App() {
                   );
                 }}
               </List>
+              )
+            ) : filteredSagas.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-xl border border-zinc-800 bg-[#0a0a0d] px-6 py-16 text-center">
+                <BookOpen className="mb-3 h-10 w-10 text-gray-600" />
+                <p className="text-base font-bold text-white">No hay sagas que coincidan con los filtros</p>
+                <p className="mt-1 font-mono text-xs text-gray-400">
+                  Prueba limpiando la búsqueda, la plataforma o la saga seleccionada.
+                </p>
+                {(search.trim() || activePlatform || activeSaga) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setActivePlatform(null);
+                      setActiveSaga(null);
+                    }}
+                    className="atlas-btn-cyan mt-4 px-4 py-2 font-mono text-xs"
+                  >
+                    Limpiar filtros
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
                 {filteredSagas.map((saga) => (
